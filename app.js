@@ -19,7 +19,7 @@
   var STORE_S = 'hw67_settings_v1';
 
   var DEFAULTS = {
-    pen: 0.02, color: '#1b2a6b', target: 3, auto: true,
+    pen: 0.028, color: '#1b2a6b', target: 3, auto: true,
     size: 90, gnSize: 48, jitter: 50, spacing: 0.05, lineHeight: 0.85, unit: 'letter',
     join: true,
     text: 'Hallo Welt!\nSo sieht meine Handschrift aus. 0123456789'
@@ -463,8 +463,6 @@
           if (x > 0 && x + inst.w > maxW) newLine();
           var drift = sink + tilt * x;
           inst.strokes.forEach(function (s) { s.forEach(function (p) { p[1] += drift; }); });
-          inst.line = lines.length;   // Zeilenindex und x-Position für den Seitenexport
-          inst.lx = x;
           line.push({ inst: inst, x: x });
           letters.push(inst);
           items.push({ inst: inst, x: wx });
@@ -537,7 +535,6 @@
 
   var PADX = 0.06, PADY = 0.04;   // Rand um jedes exportierte Teil, in em
 
-  // liefert { blob, w, h } (Pixelmaße des PNG)
   function renderUnit(items, o) {
     var EM = EXPORT_EM, padX = PADX, padY = PADY;
     var minX = Infinity, maxX = -Infinity;
@@ -553,7 +550,7 @@
       drawStrokes(ctx, it.inst.strokes, (it.x - minX + padX) * EM, padY * EM, EM, o.color, o.pen, it.inst.lw);
     });
     return new Promise(function (res) {
-      cv.toBlob(function (blob) { res({ blob: blob, w: cv.width, h: cv.height, x0: minX }); }, 'image/png');
+      cv.toBlob(res, 'image/png');
     });
   }
 
@@ -579,7 +576,7 @@
     var box = $('parts');
     for (var i = 0; i < units.length; i++) {
       $('partsStatus').textContent = 'Erzeuge ' + (i + 1) + ' von ' + units.length + ' …';
-      var blob = (await renderUnit(units[i], o)).blob;
+      var blob = await renderUnit(units[i], o);
       var name = String(i + 1).padStart(3, '0') + '_' + partLabel(unit, units[i]) + '.png';
       var url = URL.createObjectURL(blob);
       parts.push({ name: name, blob: blob, url: url });
@@ -621,65 +618,75 @@
     }
   }
 
-  /* ---------- .goodnotes (experimentell) ---------- */
+  /* ---------- .goodnotes mit echter Tinte ---------- */
   var gnFile = null;   // zuletzt erzeugte Datei { blob, name }
 
-  async function exportGoodnotes() {
-    var status = $('gnStatus');
-    var btn = $('btnGn');
-    $('gnActions').hidden = true;
-    gnFile = null;
-    if (typeof buildGoodnotes !== 'function' || !globalThis.GN_TEMPLATE) { status.textContent = 'GoodNotes-Modul nicht geladen.'; return; }
-    btn.disabled = true;
-    try {
-      var o = currentOpts();
-      var P = globalThis.GN_PAGE;
-      var areaW = P.right - P.left, areaH = P.bottom - P.top;
-      var lh = settings.lineHeight;
-      var size = settings.gnSize, L, shrunk = false;
-      for (;;) {
-        L = layout(settings.text, o, areaW / size);
-        var needH = (L.lines.length - 1) * lh * size + size;
-        if (needH <= areaH || size <= 16) break;
-        size *= 0.93; shrunk = true;
-      }
-      var units = settings.unit === 'word'
-        ? L.words.map(function (items) { return { items: items, line: items[0].inst.line, lx: items[0].inst.lx }; })
-        : L.letters.map(function (inst) { return { items: [{ inst: inst, x: 0 }], line: inst.line, lx: inst.lx }; });
-      if (!units.length) { status.textContent = 'Nichts zu exportieren. Nimm zuerst Zeichen auf oder gib Text ein.'; return; }
+  function rgb(hex) {
+    return [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16) / 255; }).concat([1]);
+  }
 
-      var images = [];
-      for (var i = 0; i < units.length; i++) {
-        status.textContent = 'Erzeuge ' + (i + 1) + ' von ' + units.length + ' …';
-        var u = units[i];
-        var r = await renderUnit(u.items, o);
-        images.push({
-          png: new Uint8Array(await r.blob.arrayBuffer()),
-          x: P.left + (u.lx + r.x0 - PADX) * size,
-          y: P.top + u.line * lh * size - PADY * size,
-          w: r.w * size / EXPORT_EM,
-          h: r.h * size / EXPORT_EM
-        });
-        if (i % 10 === 9) await new Promise(function (r2) { setTimeout(r2, 0); });
-      }
+  // Ein Stift hat eine feste Dicke; nur aufgesetzte Punkte sind etwas kräftiger
+  function inkWidth(inst, s, o, size) {
+    if (inst.builtin) return o.pen * size * (s.length < 6 ? 1.4 : 1);
+    var p = s.map(function (q) { return q[2]; }).sort(function (x, y) { return x - y; });
+    return o.pen * size * pf(p[p.length >> 1]);
+  }
 
-      // Vorschaubild der Seite
-      var tw = 386, th = 499, s = tw / P.w;
-      var tc = document.createElement('canvas');
-      tc.width = tw; tc.height = th;
-      var tctx = tc.getContext('2d');
-      tctx.fillStyle = '#fff';
-      tctx.fillRect(0, 0, tw, th);
-      L.lines.forEach(function (ln, li) {
-        ln.forEach(function (it) {
-          drawStrokes(tctx, it.inst.strokes, (P.left + it.x * size) * s, (P.top + li * lh * size) * s, size * s, o.color, o.pen, it.inst.lw);
+  // Verteilt die Zeilen auf Seiten und liefert je Seite die Stiftstriche in Schreibreihenfolge
+  function inkPages(L, o, size) {
+    var P = globalThis.GN_PAGE, lh = settings.lineHeight * size, color = rgb(o.color);
+    var perPage = Math.max(1, Math.floor((P.bottom - P.top - size) / lh) + 1);
+    var pages = [];
+    L.lines.forEach(function (ln, i) {
+      var n = Math.floor(i / perPage), oy = P.top + (i % perPage) * lh;
+      while (pages.length <= n) pages.push([]);
+      ln.forEach(function (it) {
+        var ox = P.left + it.x * size;
+        it.inst.strokes.forEach(function (s) {
+          pages[n].push({
+            pts: s.map(function (p) { return [ox + p[0] * size, oy + p[1] * size]; }),
+            width: inkWidth(it.inst, s, o, size), color: color
+          });
         });
       });
-      var thumb = new Uint8Array(await new Promise(function (res) { tc.toBlob(res, 'image/jpeg', 0.85); }).then(function (b) { return b.arrayBuffer(); }));
+    });
+    while (pages.length > 1 && !pages[pages.length - 1].length) pages.pop();
+    return pages;
+  }
 
-      var data = buildGoodnotes(images, thumb);
+  async function pageThumbnail(strokes, color) {
+    var P = globalThis.GN_PAGE, cv = document.createElement('canvas');
+    cv.width = 386; cv.height = Math.round(386 * P.h / P.w);
+    var ctx = cv.getContext('2d'), k = cv.width / P.w;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.scale(k, k);
+    ctx.strokeStyle = color;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    strokes.forEach(function (s) {
+      ctx.lineWidth = Math.max(s.width, 1.5);
+      ctx.beginPath();
+      s.pts.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+      ctx.stroke();
+    });
+    var blob = await new Promise(function (res) { cv.toBlob(res, 'image/jpeg', 0.85); });
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  async function exportGoodnotes() {
+    var status = $('gnStatus'), btn = $('btnGn');
+    $('gnActions').hidden = true;
+    gnFile = null;
+    btn.disabled = true;
+    try {
+      var o = currentOpts(), P = globalThis.GN_PAGE, size = settings.gnSize;
+      var pages = inkPages(layout(settings.text, o, (P.right - P.left) / size), o, size);
+      var count = pages.reduce(function (n, p) { return n + p.length; }, 0);
+      if (!count) { status.textContent = 'Nichts zu schreiben. Gib zuerst Text ein.'; return; }
+      var title = settings.text.trim().split(/\s+/).slice(0, 5).join(' ').slice(0, 40) || 'Handschrift';
+      var data = buildGoodnotes(title, pages, await pageThumbnail(pages[0], o.color));
       gnFile = { blob: new Blob([data], { type: 'application/octet-stream' }), name: 'handschrift.goodnotes' };
-      status.textContent = units.length + ' Bildobjekte auf Seite 2' + (shrunk ? ' (Schrift automatisch verkleinert, damit alles auf die Seite passt)' : '') + '. Datei bereit.';
+      status.textContent = 'Fertig: ' + count + ' Stiftstriche auf ' + pages.length + (pages.length === 1 ? ' Seite.' : ' Seiten.');
       $('gnActions').hidden = false;
     } catch (err) {
       status.textContent = 'Fehler: ' + (err && err.message ? err.message : err);

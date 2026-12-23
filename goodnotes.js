@@ -1,160 +1,255 @@
-/* Experimenteller .goodnotes-Writer.
+/* Schreibt .goodnotes-Notizbücher mit echter Tinte: jeder Strich ist ein GoodNotes-Stiftstrich,
+ * den man radieren, mit dem Lasso verschieben und umfärben kann. Keine Bilder.
  *
- * Das Format ist nicht dokumentiert. Dieser Writer baut ein Notizbuch nach dem Muster einer echten,
- * von GoodNotes erzeugten Datei (siehe goodnotes-template.js): zwei Seiten, Seite 2 enthält die
- * Bilder (je ein PNG pro Buchstabe/Wort) als einzelne Bildobjekte.
- * Alle Koordinaten sind Punkte auf einer Seite von 834.24 x 1078.825 pt, Ursprung oben links.
+ * Das Format ist nicht offiziell dokumentiert. Aufbau der Datensätze nach
+ *   https://github.com/middleclicker/goodnotes-digitizer (rust/core/src/goodnotes.rs), MIT,
+ *   Copyright (c) 2026 Middleclicker, dort portiert von gnnote
+ *   https://github.com/jakubfabrici/notability-goodnotes (MIT).
+ * Lizenztext: LICENSE-goodnotes-digitizer.md
+ *
+ * Alle Koordinaten sind "Canvas"-Einheiten: 132 pro Zoll, Ursprung oben links.
  */
 (function (root) {
   'use strict';
 
-  var DEVICE = 5785127698437571065n;   // konstante Kennung aus der Vorlage
-  var PAGE_W = 834.24, PAGE_H = 1078.825;
+  var CANVAS_PER_PT = 132 / 72;
+  var PAGE_PT = { w: 595.28, h: 841.89 };         // A4
   var SCHEMA = 24;
+  var ELEMENT_MAGIC = 5381;
+  var DOC_CONSTANT = '5A53E89E-F4C2-4548-8DD3-E9DF9FB4592E';
+  var PAGE_COLOUR = '0a2e122c0a140ddedd5d3f15dedd5d3f1ddedd5d3f250000803f12140d0000803f150000803f1d0000803f250000803f';
 
-  /* ---------- Protobuf-Helfer ---------- */
+  /* ---------- Protobuf ---------- */
+  function utf8(s) { return new TextEncoder().encode(s); }
+  function cat(list) {
+    var total = 0, pos = 0;
+    list.forEach(function (b) { total += b.length; });
+    var out = new Uint8Array(total);
+    list.forEach(function (b) { out.set(b, pos); pos += b.length; });
+    return out;
+  }
   function varint(n) {
     var v = BigInt(n), out = [];
     while (v >= 0x80n) { out.push(Number(v & 0x7fn) | 0x80); v >>= 7n; }
     out.push(Number(v));
-    return out;
+    return Uint8Array.from(out);
   }
-  function cat(list) {
-    var total = 0, i;
-    for (i = 0; i < list.length; i++) total += list[i].length;
-    var out = new Uint8Array(total), pos = 0;
-    for (i = 0; i < list.length; i++) { out.set(list[i], pos); pos += list[i].length; }
-    return out;
-  }
-  function u8(a) { return a instanceof Uint8Array ? a : Uint8Array.from(a); }
-  function tag(f, w) { return u8(varint((f << 3) | w)); }
-  function fVarint(f, v) { return cat([tag(f, 0), u8(varint(v))]); }
-  function fBytes(f, b) { b = u8(b); return cat([tag(f, 2), u8(varint(b.length)), b]); }
-  function fStr(f, s) { return fBytes(f, new TextEncoder().encode(s)); }
+  function key(f, w) { return varint(f * 8 + w); }
+  function fVar(f, v) { return cat([key(f, 0), varint(v)]); }
+  function fBytes(f, b) { return cat([key(f, 2), varint(b.length), b]); }
   function fMsg(f, parts) { return fBytes(f, cat(parts)); }
-  function fF32(f, x) {
-    var dv = new DataView(new ArrayBuffer(4)); dv.setFloat32(0, x, true);
-    return cat([tag(f, 5), new Uint8Array(dv.buffer)]);
+  function fStr(f, s) { return fBytes(f, utf8(s)); }
+  function fNum(f, wire, size, x) {
+    var dv = new DataView(new ArrayBuffer(size));
+    if (size === 4) dv.setFloat32(0, x, true); else dv.setFloat64(0, x, true);
+    return cat([key(f, wire), new Uint8Array(dv.buffer)]);
   }
-  function fF64(f, x) {
-    var dv = new DataView(new ArrayBuffer(8)); dv.setFloat64(0, x, true);
-    return cat([tag(f, 1), new Uint8Array(dv.buffer)]);
+  function fF32(f, x) { return fNum(f, 5, 4, x); }
+  function fF64(f, x) { return fNum(f, 1, 8, x); }
+  function records(list) {
+    var out = [];
+    list.forEach(function (r) { out.push(varint(r.length), r); });
+    return cat(out);
   }
-  function record(bytes) { return cat([u8(varint(bytes.length)), bytes]); }
+  function unhex(s) { return Uint8Array.from(s.match(/../g), function (h) { return parseInt(h, 16); }); }
 
-  function b64(s) {
-    if (typeof atob === 'function') {
-      var bin = atob(s), out = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out;
-    }
-    return new Uint8Array(Buffer.from(s, 'base64'));
-  }
-
-  function rand32() {
-    if (root.crypto && root.crypto.getRandomValues) return root.crypto.getRandomValues(new Uint32Array(1))[0];
-    return Math.floor(Math.random() * 4294967296);
-  }
+  /* ---------- Kennungen ---------- */
+  function rnd32() { return root.crypto.getRandomValues(new Uint32Array(1))[0]; }
   function uuid() {
-    if (root.crypto && root.crypto.randomUUID) return root.crypto.randomUUID().toUpperCase();
-    var h = '0123456789ABCDEF', s = '';
-    for (var i = 0; i < 36; i++) {
-      if (i === 8 || i === 13 || i === 18 || i === 23) s += '-';
-      else if (i === 14) s += '4';
-      else if (i === 19) s += h[8 + Math.floor(Math.random() * 4)];
-      else s += h[Math.floor(Math.random() * 16)];
+    var b = root.crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    var h = Array.from(b, function (x) { return x.toString(16).padStart(2, '0'); }).join('').toUpperCase();
+    return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
+  }
+  function clock(version) { return cat([fVar(1, version), fVar(2, rnd32())]); }
+  function reg(value) { return cat([value, fBytes(2, clock(1))]); }
+
+  /* ---------- Strichgeometrie ---------- */
+  // Dichte Punktfolge -> glatte Kette quadratischer Kurven durch die Mittelpunkte
+  function toQuads(pts) {
+    var p = [pts[0]];
+    for (var i = 1; i < pts.length; i++) {
+      var a = p[p.length - 1], b = pts[i], c = pts[i + 1];
+      var far = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (!c) { if (far > 1e-3) p.push(b); continue; }
+      var turn = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]);
+      if (far >= 1.1 || (turn < 0 && far > 0.05)) p.push(b);      // Umkehrpunkte immer behalten
     }
-    return s;
+    if (p.length === 1) p.push([p[0][0] + 0.3, p[0][1]]);
+    var quads = [];
+    if (p.length === 2) {
+      quads.push([(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2, p[1][0], p[1][1]]);
+    }
+    for (var k = 1; k < p.length - 1; k++) {
+      var end = k === p.length - 2 ? p[k + 1] : [(p[k][0] + p[k + 1][0]) / 2, (p[k][1] + p[k + 1][1]) / 2];
+      quads.push([p[k][0], p[k][1], end[0], end[1]]);
+    }
+    return { start: p[0], quads: quads };
   }
 
-  function xy(f, x, y) { return fMsg(f, [fF32(1, x), fF32(2, y)]); }
+  // TPL-Abbild: tpl\0, Länge, Format, dann Breite, Segmentarten, Startpunkt, Kurven
+  function encodeTpl(geo, width) {
+    var fmt = utf8('vuA(v)A(S(uu))A(S(uuuu))vA(f)\0');
+    var n = geo.quads.length;
+    var size = 8 + fmt.length + 2 + 4 + 4 + 2 * (n + 1) + 4 + 8 + 4 + 16 * n + 2 + 4;
+    var out = new Uint8Array(size), dv = new DataView(out.buffer), o = 0;
+    function u16(v) { dv.setUint16(o, v, true); o += 2; }
+    function u32(v) { dv.setUint32(o, v, true); o += 4; }
+    function f32(v) { dv.setFloat32(o, v, true); o += 4; }
+    out.set(utf8('tpl\0'), 0); o = 4;
+    u32(size);
+    out.set(fmt, o); o += fmt.length;
+    u16(2); f32(width);
+    u32(n + 1); u16(0);
+    for (var i = 0; i < n; i++) u16(1);
+    u32(1); f32(geo.start[0]); f32(geo.start[1]);
+    u32(n);
+    geo.quads.forEach(function (q) { q.forEach(f32); });
+    u16(1); u32(0);
+    return out;
+  }
 
-  /* ---------- Seitenobjekte ---------- */
-  // Ein Bildobjekt besteht aus zwei Datensätzen: Kopf (Id, Typ 6, Anhang, Zähler) und Inhalt (Rahmen).
-  function imageRecords(img, index, ids) {
-    var token = rand32();
-    var header = cat([
-      fStr(1, ids.obj),
-      fMsg(2, [fVarint(1, 6), fVarint(2, token)]),
-      fStr(4, ids.att),
-      fVarint(8, DEVICE),
-      fVarint(9, 2776416 + index),
-      fVarint(14, 5381),
-      fVarint(16, SCHEMA)
+  // Apples LZ4-Rahmen, Blöcke zu 32 KiB, nur Literale (unkomprimiert, aber gültig)
+  function appleLz4(data) {
+    var out = [];
+    for (var s = 0; s < data.length; s += 32768) {
+      var chunk = data.subarray(s, s + 32768), n = chunk.length;
+      var head = [Math.min(n, 15) << 4];
+      if (n >= 15) {
+        var rest = n - 15;
+        while (rest >= 255) { head.push(255); rest -= 255; }
+        head.push(rest);
+      }
+      var dv = new DataView(new ArrayBuffer(8));
+      dv.setUint32(0, n, true);
+      dv.setUint32(4, head.length + n, true);
+      out.push(utf8('bv41'), new Uint8Array(dv.buffer), Uint8Array.from(head), chunk);
+    }
+    out.push(utf8('bv4$'));
+    return cat(out);
+  }
+
+  function colour(c) {
+    return cat(c.map(function (v, i) { return v > 0 ? fF32(i + 1, Math.min(1, v)) : new Uint8Array(0); }));
+  }
+
+  function strokeRecords(s, order, ids) {
+    var element = uuid(), ck = clock(2);
+    var meta = cat([
+      fStr(1, element), fBytes(2, ck),
+      fVar(8, ids.device), fVar(9, ++ids.element), fVar(14, ELEMENT_MAGIC), fVar(16, SCHEMA)
     ]);
-    var origin = fMsg(2, [xy(1, img.x, img.y), xy(2, img.w, img.h)]);
-    var center = fMsg(3, [xy(1, img.x + img.w / 2, img.y + img.h / 2), xy(2, img.w, img.h)]);
-    var order = fMsg(5, [fMsg(1, index ? [fVarint(1, index), fVarint(2, rand32())] : [fVarint(2, rand32())])]);
-    var body = fMsg(1, [
-      fStr(1, ids.obj), origin, center, fStr(4, ids.att), order,
-      fVarint(6, 1),
-      fMsg(15, [fVarint(1, 6), fVarint(2, token)]),
-      fVarint(18, SCHEMA)
+    var widthPt = Math.max(0.3, s.width / CANVAS_PER_PT);
+    var empty = new Uint8Array(0);
+    var body = fMsg(7, [
+      fStr(1, element),
+      fBytes(2, appleLz4(encodeTpl(toQuads(s.pts), widthPt * 2))),     // gespeichert wird die doppelte Breite in pt
+      fBytes(4, colour(s.color)),
+      fBytes(6, empty),
+      fMsg(7, [fMsg(1, [fVar(1, order), fVar(2, rnd32())])]),
+      fBytes(9, empty),
+      fBytes(15, ck),
+      fBytes(20, empty),
+      fVar(21, SCHEMA)
     ]);
-    return [record(header), record(body)];
+    return [meta, body];
   }
 
-  function attachmentEvent(id, size, docId, ts, counter) {
-    var inner = cat([
-      fStr(1, id), fStr(2, id), fVarint(5, size), fStr(6, docId),
-      fF64(10, ts), fStr(11, uuid()), fBytes(12, []),
-      fVarint(14, DEVICE), fVarint(15, counter), fVarint(16, SCHEMA)
+  /* ---------- Papier ---------- */
+  function paperPdf(w, h) {
+    var stream = 'q 1 1 1 rg 0 0 ' + w + ' ' + h + ' re f Q\n';
+    var objs = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + w + ' ' + h + '] /Resources << /ProcSet [/PDF] >> /Contents 4 0 R >>',
+      '<< /Length ' + stream.length + ' >>\nstream\n' + stream + 'endstream'
+    ];
+    var out = '%PDF-1.4\n', offs = [];
+    objs.forEach(function (o, i) { offs.push(out.length); out += (i + 1) + ' 0 obj\n' + o + '\nendobj\n'; });
+    var xref = out.length;
+    out += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n';
+    offs.forEach(function (o) { out += String(o).padStart(10, '0') + ' 00000 n \n'; });
+    out += 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+    return utf8(out);
+  }
+
+  /* ---------- Journal ---------- */
+  function buildEvents(doc, title, pages, paper, template, ids) {
+    var now = Date.now(), out = [];
+    function event(entity, number, parts) { out.push(cat([fStr(1, entity), fMsg(number, parts)])); }
+    function stamp() { return cat([fF64(10, now), fStr(11, uuid())]); }
+    function pair(first) { return cat([fVar(first, ids.device), fVar(first + 1, ++ids.seq)]); }
+    function trio(first) { return cat([pair(first), fVar(first + 2, SCHEMA)]); }
+    var empty = new Uint8Array(0);
+
+    event(doc, 30, [                                                   // Dokument
+      fStr(1, doc), fBytes(2, reg(fStr(1, title))), fBytes(3, reg(fStr(1, DOC_CONSTANT))),
+      fBytes(6, reg(fStr(1, 'P'))), fBytes(7, reg(fStr(1, DOC_CONSTANT))), fStr(9, 'auto'),
+      stamp(), pair(13), fBytes(17, empty), fBytes(18, empty), fMsg(19, [fBytes(2, clock(1))]), fVar(20, SCHEMA)
     ]);
-    return record(cat([fStr(1, id), fMsg(6, [inner])]));
+    event(paper.id, 6, [                                               // Papier-PDF
+      fStr(1, paper.id), fStr(2, paper.id), fVar(5, paper.data.length), fStr(6, doc),
+      stamp(), fMsg(12, [fVar(1, 1), fVar(2, 1)]), trio(14)
+    ]);
+    event(template, 2, [                                               // Seitenvorlage
+      fStr(1, doc), fStr(2, template), fStr(4, paper.id), fVar(5, 1), fVar(6, 1),
+      fMsg(8, [fF32(1, PAGE_PT.w * CANVAS_PER_PT), fF32(2, PAGE_PT.h * CANVAS_PER_PT)]),
+      fStr(9, template + '_a4_1_1 - White'), stamp(),
+      fMsg(12, [fBytes(2, clock(1))]), fMsg(13, [fBytes(2, clock(1))]), pair(15),
+      fBytes(17, reg(fVar(1, 1))), fMsg(19, [fBytes(2, clock(1))]), fVar(21, SCHEMA)
+    ]);
+    pages.forEach(function (p, i) {
+      var sort = '43' + (i + 1).toString(36).toUpperCase().padStart(4, '0');
+      event(p.entity, 54, [
+        fStr(1, doc), fStr(2, p.entity), fBytes(3, reg(fStr(1, template))), fBytes(4, reg(fStr(1, sort))),
+        stamp(), trio(13), fBytes(17, reg(unhex(PAGE_COLOUR)))
+      ]);
+    });
+    pages.forEach(function (p) {
+      event(p.notes, 105, [fVar(1, 1), fStr(2, doc), fStr(4, p.notes), fStr(6, 'auto'), stamp(), trio(13)]);
+    });
+    event(doc, 10, [fStr(1, doc), fStr(2, pages[0].entity), fStr(3, 'PagingViewServiceUpdater:' + uuid()), stamp(), trio(13)]);
+    pages.forEach(function (p) {
+      if (p.content.length) event(p.notes, 102, [fStr(1, p.notes), stamp(), trio(13), fStr(16, doc)]);
+    });
+    return records(out);
   }
 
-  function indexRecord(id, dir, extra) {
-    return record(cat([fStr(1, id), fStr(2, dir + '/' + id)].concat(extra || [])));
+  // Seite und zugehörige Notiz unterscheiden sich nur in der letzten Stelle (Notiz = Seite + 1)
+  function pageIds() {
+    var base = uuid().slice(0, -1), d = rnd32() % 15;
+    return { entity: base + d.toString(16).toUpperCase(), notes: base + (d + 1).toString(16).toUpperCase() };
   }
 
-  /* images: [{ png: Uint8Array, x, y, w, h }]  (Punkte, oben links)
+  /* pages: [[{ pts: [[x, y], ...], width, color: [r, g, b, a] }, ...], ...] in Canvas-Einheiten, Farben 0..1
      thumbnail: Uint8Array (JPEG) */
-  function buildGoodnotes(images, thumbnail) {
-    var T = root.GN_TEMPLATE;
-    if (!T) throw new Error('goodnotes-template.js fehlt');
-    var files = [];
-    function add(name, data) { files.push({ name: name, data: u8(data) }); }
-
-    var pageRecords = [], attIds = [], attRecords = [];
-    images.forEach(function (img, i) {
-      var ids = { obj: uuid(), att: uuid() };
-      attIds.push(ids.att);
-      pageRecords = pageRecords.concat(imageRecords(img, i, ids));
+  function buildGoodnotes(title, pages, thumbnail) {
+    var ids = { device: (BigInt(rnd32() >>> 1) << 32n) | BigInt(rnd32()) | 1n, element: 0, seq: Date.now() };
+    var doc = uuid(), template = uuid();
+    var paper = { id: uuid(), data: paperPdf(PAGE_PT.w, PAGE_PT.h) };
+    var outs = pages.map(function (strokes) {
+      var p = pageIds(), recs = [];
+      strokes.forEach(function (s, i) { recs = recs.concat(strokeRecords(s, i + 1, ids)); });
+      p.content = records(recs);
+      return p;
     });
-
-    // Journal: Vorlage plus ein Anhang-Eintrag pro Bild
-    var events = T.events.map(function (e) { return record(b64(e)); });
-    var ts = Date.now(), counter = 1784145195810;
-    images.forEach(function (img, i) {
-      events.push(attachmentEvent(attIds[i], img.png.length, T.docId, ts + i * 0.137, counter + i));
-    });
-
-    // Anhangs-Index: die beiden Seitenhintergründe plus alle PNGs
-    attRecords.push(indexRecord(T.pdfB.id, 'attachments'));
-    attRecords.push(indexRecord(T.pdfA.id, 'attachments'));
-    attIds.forEach(function (id) { attRecords.push(indexRecord(id, 'attachments')); });
-
-    add('document.info.pb', []);
-    add('index.search.pb', cat([
-      indexRecord(T.pdfB.id, 'search', [fVarint(3, 1)]),
-      indexRecord(T.pdfA.id, 'search', [fVarint(3, 1)])
-    ]));
-    add('index.notes.pb', cat([indexRecord(T.emptyNoteId, 'notes'), indexRecord(T.pageNoteId, 'notes')]));
-    add('search/' + T.pdfA.id, [0x04, 0x10, 0x01, 0x1a, 0x00]);
-    add('search/' + T.pdfB.id, [0x04, 0x10, 0x01, 0x1a, 0x00]);
-    add('notes/' + T.emptyNoteId, []);
-    add('notes/' + T.pageNoteId, cat(pageRecords));
-    add('index.events.pb', cat(events));
-    add('thumbnail.jpg', thumbnail);
-    add('index.attachments.pb', cat(attRecords));
-    add('attachments/' + T.pdfA.id, b64(T.pdfA.data));
-    add('attachments/' + T.pdfB.id, b64(T.pdfB.data));
-    images.forEach(function (img, i) { add('attachments/' + attIds[i], img.png); });
-    add('schema.pb', b64(T.schema));
-
+    var files = [
+      { name: 'index.search.pb', data: new Uint8Array(0) },
+      { name: 'index.notes.pb', data: records(outs.map(function (p) { return cat([fStr(1, p.notes), fStr(2, 'notes/' + p.notes)]); })) }
+    ];
+    outs.forEach(function (p) { files.push({ name: 'notes/' + p.notes, data: p.content }); });
+    files.push(
+      { name: 'index.events.pb', data: buildEvents(doc, title, outs, paper, template, ids) },
+      { name: 'thumbnail.jpg', data: thumbnail },
+      { name: 'index.attachments.pb', data: records([cat([fStr(1, paper.id), fStr(2, 'attachments/' + paper.id)])]) },
+      { name: 'attachments/' + paper.id, data: paper.data },
+      { name: 'schema.pb', data: fVar(1, SCHEMA) }
+    );
     return root.makeZip(files);
   }
 
-  root.GN_PAGE = { w: PAGE_W, h: PAGE_H, left: 44, top: 58.67, right: 746.24, bottom: 961.49 };
+  var W = PAGE_PT.w * CANVAS_PER_PT, H = PAGE_PT.h * CANVAS_PER_PT;
+  root.GN_PAGE = { w: W, h: H, left: 90, top: 90, right: W - 80, bottom: H - 90 };
   root.buildGoodnotes = buildGoodnotes;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

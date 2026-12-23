@@ -43,13 +43,7 @@
   <div id="variants" class="variants"></div>
 
   <details class="panel" open>
-    <summary>Stift &amp; Aufnahme</summary>
-    <label>Stiftdicke <output data-val="pen"></output>
-      <input type="range" data-set="pen" min="0.008" max="0.05" step="0.001">
-    </label>
-    <label>Farbe
-      <input type="color" data-set="color">
-    </label>
+    <summary>Aufnahme</summary>
     <label>Ziel: Varianten pro Zeichen
       <input type="number" data-set="target" min="1" max="10" step="1">
     </label>
@@ -83,6 +77,12 @@
         <option value="own">Meine eigene (aufgenommen)</option>
       </select>
     </label>
+    <label>Stiftdicke <output data-val="pen"></output>
+      <input type="range" data-set="pen" min="0.008" max="0.05" step="0.001">
+    </label>
+    <label>Farbe
+      <input type="color" data-set="color">
+    </label>
     <label>Schriftgröße (Vorschau) <output data-val="size"></output>
       <input type="range" data-set="size" min="50" max="200" step="1">
     </label>
@@ -106,13 +106,13 @@
   <div id="previewWrap" class="previewwrap"><canvas id="preview"></canvas></div>
 
   <details class="panel" open>
-    <summary>GoodNotes-Datei (.goodnotes) – experimentell</summary>
-    <p class="muted">Erzeugt ein Notizbuch, in dem jeder Buchstabe (oder jedes Wort) ein eigenes Bildobjekt auf Seite 2 ist. Aufgebaut nach einer echten GoodNotes-Datei, aber ungetestet: Falls GoodNotes die Datei nicht öffnet, bitte den PNG-Export darunter benutzen.</p>
+    <summary>In GoodNotes schreiben (echte Stiftstriche)</summary>
+    <p class="muted">Erzeugt ein Notizbuch, in dem der Text mit dem Stift geschrieben ist, nicht als Bild. In GoodNotes kannst du ihn radieren, mit dem Lasso verschieben und umfärben. Langer Text geht auf mehreren Seiten weiter.</p>
     <label>Schriftgröße in GoodNotes <output data-val="gnSize"></output>
       <input type="range" data-set="gnSize" min="20" max="120" step="1">
     </label>
     <div class="row">
-      <button id="btnGn" type="button" class="primary">.goodnotes erzeugen</button>
+      <button id="btnGn" type="button" class="primary">Notizbuch schreiben</button>
     </div>
     <div id="gnStatus" class="muted"></div>
     <div id="gnActions" class="row" hidden>
@@ -121,8 +121,8 @@
     </div>
   </details>
 
-  <details class="panel" open>
-    <summary>Export als PNGs für GoodNotes</summary>
+  <details class="panel">
+    <summary>Ersatz: als Bilder (PNG)</summary>
     <p class="muted">Jedes Teil wird ein eigenes transparentes PNG. In GoodNotes ist jedes PNG ein eigenes Objekt, das du mit dem Lasso oder durch Antippen einzeln verschieben kannst.</p>
     <label>Einzelteile
       <select data-set="unit">
@@ -145,7 +145,6 @@
 </main>
 
 <script src="zip.js"></script>
-<script src="goodnotes-template.js"></script>
 <script src="goodnotes.js"></script>
 <script src="fonts.js"></script>
 <script src="join.js"></script>
