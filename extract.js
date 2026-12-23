@@ -225,7 +225,7 @@
       w.conf = Math.exp(mean); w.ok = false; w.text = raw; w.core = core;
       if (!core) return;
       if (/^[0-9]+$/.test(core)) { w.ok = w.conf > 0.85 && min > 0.6; w.kind = 'zahl'; return; }
-      if (known(core, extra)) { w.ok = w.conf > 0.6; w.kind = 'wort'; return; }
+      if (known(core, extra)) { w.ok = core.length < 4 ? w.conf > 0.8 && min > 0.5 : w.conf > 0.6; w.kind = 'wort'; return; }     // kurze Wörter ergeben sich leicht zufällig
       if (w.conf > 0.97 && min > 0.88 && /^[A-ZÄÖÜ]?[a-zäöüß]{3,}$/.test(core)) { w.ok = true; w.kind = 'unbekannt'; return; }
       var low = core.toLowerCase(), n = low.length;
       if (n < 3 || !/[a-zäöüß]/.test(low)) return;
