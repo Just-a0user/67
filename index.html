@@ -14,8 +14,8 @@
 <header>
   <h1>Text zu Handschrift</h1>
   <nav>
-    <button id="tabWrite" class="tab active" type="button">1 · Schrift aufnehmen</button>
-    <button id="tabText" class="tab" type="button">2 · Text &amp; Export</button>
+    <button id="tabWrite" class="tab active" type="button">Eigene Schrift (optional)</button>
+    <button id="tabText" class="tab" type="button">Text &amp; Export</button>
   </nav>
 </header>
 
@@ -23,7 +23,7 @@
 
 <!-- ============ 1. Schrift aufnehmen ============ -->
 <section id="viewWrite">
-  <p class="hint">Wähle ein Zeichen und schreib es mit dem Apple Pencil in das Feld. Speichere pro Zeichen am besten 3 oder mehr Varianten, dann sieht kein Buchstabe aus wie der andere.</p>
+  <p class="hint">Freiwillig: Die App hat eingebaute Handschriften. Für deine eigene stell unter „Text &amp; Export“ die Handschrift auf „Meine eigene“. Wähle ein Zeichen und schreib es mit dem Apple Pencil in das Feld. Speichere pro Zeichen am besten 3 oder mehr Varianten, dann sieht kein Buchstabe aus wie der andere.</p>
 
   <div id="progress" class="progress"></div>
   <div id="charGrid" class="chargrid"></div>
@@ -76,6 +76,13 @@
 
   <details class="panel" open>
     <summary>Aussehen</summary>
+    <label>Handschrift
+      <select data-set="style">
+        <option value="script">Schreibschrift (verbunden)</option>
+        <option value="allure">Schwungvoll</option>
+        <option value="own">Meine eigene (aufgenommen)</option>
+      </select>
+    </label>
     <label>Schriftgröße (Vorschau) <output data-val="size"></output>
       <input type="range" data-set="size" min="50" max="200" step="1">
     </label>
@@ -140,6 +147,7 @@
 <script src="zip.js"></script>
 <script src="goodnotes-template.js"></script>
 <script src="goodnotes.js"></script>
+<script src="fonts.js"></script>
 <script src="join.js"></script>
 <script src="app.js"></script>
 </body>

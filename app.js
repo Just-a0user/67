@@ -36,7 +36,9 @@
   }
 
   var glyphs = sanitizeGlyphs(load(STORE_G, {}));
-  var settings = Object.assign({}, DEFAULTS, load(STORE_S, {}));
+  var settings = Object.assign({}, DEFAULTS, { style: Object.keys(glyphs).length ? 'own' : 'script' }, load(STORE_S, {}));
+  // Zeichen, die Textprogramme automatisch einsetzen
+  var REPLACE = { '„': '"', '“': '"', '”': '"', '‚': "'", '‘': "'", '’': "'", '–': '-', '—': '-', '…': '...', '\u00a0': ' ', '\t': ' ' };
 
   function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
 
@@ -329,10 +331,48 @@
     return { jitter: settings.jitter / 100, spacing: settings.spacing, pen: settings.pen, color: settings.color };
   }
 
+  // Buchstabe aus einer eingebauten Handschrift. "hand" ist die Haltung für das ganze Wort.
+  function makeBuiltin(ch, rnd, o, hand) {
+    var font = HW_FONTS[settings.style] || HW_FONTS.script;
+    var g = font[ch];
+    if (!g) return null;
+    var j = o.jitter;
+    function r(a) { return (rnd() - 0.5) * 2 * a * j; }
+    var sx = hand.scale * (1 + r(0.09)), sy = hand.scale * (1 + r(0.07)), slant = hand.slant + r(0.07), dy = r(0.012);
+    var bend = r(0.02), ph = rnd() * 6.283;
+    var adv = g[0] / 1000 * sx, minX = Infinity, maxX = -Infinity;
+    function place(flat) {
+      var out = [];
+      for (var i = 0; i < flat.length; i += 2) {
+        var h = (BASE - flat[i + 1] / 1000) * sy;       // Höhe über der Grundlinie
+        var x = flat[i] / 1000 * sx + slant * h + bend * Math.sin(h * 9 + ph);
+        minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+        out.push([x, BASE - h + dy, 0.5]);
+      }
+      return out;
+    }
+    var body = g[1].map(place), marks = g[2].map(place).map(function (s) {
+      var mx = r(0.025), my = r(0.025);                 // i-Punkte sitzen nie genau gleich
+      return s.map(function (p) { return [p[0] + mx, p[1] + my, p[2]]; });
+    });
+    return {
+      ch: ch, body: body, marks: marks, strokes: body.concat(marks), builtin: true, chain: hand.chain,
+      w: Math.max(0.03, maxX), lw: 1,
+      adv: Math.max(0.03, adv + (o.spacing - DEFAULTS.spacing) + r(0.012))
+    };
+  }
+
+  function finish(inst, rnd, o) {
+    if (inst.builtin) inst.strokes = inst.strokes.map(function (s) { return HWJoin.liven(s, rnd, o.jitter); });
+    inst.x0 = Infinity; inst.x1 = -Infinity;
+    inst.strokes.forEach(function (s) { s.forEach(function (p) { inst.x0 = Math.min(inst.x0, p[0]); inst.x1 = Math.max(inst.x1, p[0]); }); });
+    return inst;
+  }
+
   // Erzeugt eine zufällig leicht veränderte Kopie eines Buchstabens
-  function makeInstance(ch, rnd, o, last) {
-    var vs = glyphs[ch];
-    if (!vs || !vs.length) return null;
+  function makeInstance(ch, rnd, o, last, hand) {
+    var vs = settings.style === 'own' ? glyphs[ch] : null;
+    if (!vs || !vs.length) return makeBuiltin(ch, rnd, o, hand);
     var idx = Math.floor(rnd() * vs.length);
     if (vs.length > 1 && idx === last[ch]) idx = (idx + 1 + Math.floor(rnd() * (vs.length - 1))) % vs.length;
     last[ch] = idx;
@@ -381,10 +421,19 @@
     var x = 0;
     var letters = [];
     var words = [];
+    var tilt = 0, sink = 0;
 
-    function newLine() { lines.push(line); line = []; x = 0; }
+    // Jede Zeile läuft minimal schief, wie auf unliniertem Papier
+    function startLine() {
+      x = 0;
+      tilt = (rnd() - 0.5) * 0.008 * o.jitter;
+      sink = (rnd() - 0.5) * 0.03 * o.jitter;
+    }
+    function newLine() { lines.push(line); line = []; startLine(); }
+    startLine();
 
-    text.replace(/\r/g, '').split('\n').forEach(function (para, pi) {
+    text = Array.from(text.normalize('NFC').replace(/\r/g, '')).map(function (c) { return REPLACE[c] || c; }).join('');
+    text.split('\n').forEach(function (para, pi) {
       if (pi > 0) newLine();
       para.split(/( +)/).forEach(function (tok) {
         if (!tok) return;
@@ -395,17 +444,25 @@
           return;
         }
         var insts = [];
-        HWJoin.tokenize(tok, function (k) { return !!glyphs[k]; }, LIGATURES).forEach(function (ch) {
-          var inst = makeInstance(ch, rnd, o, last);
+        var hand = {
+          slant: (rnd() - 0.5) * 0.08 * o.jitter,
+          scale: 1 + (rnd() - 0.5) * 0.08 * o.jitter,
+          chain: 6 + Math.floor(rnd() * 9)          // nach so vielen Buchstaben setzt der Stift ab
+        };
+        HWJoin.tokenize(tok, function (k) { return settings.style === 'own' && !!glyphs[k]; }, LIGATURES).forEach(function (ch) {
+          var inst = makeInstance(ch, rnd, o, last, hand);
           if (inst) insts.push(inst); else missing[ch] = true;
         });
         if (!insts.length) return;
         if (settings.join) insts = HWJoin.joinWord(insts);
+        insts.forEach(function (i) { finish(i, rnd, o); });
         var wW = insts.reduce(function (s, i) { return s + i.adv; }, 0);
         if (x > 0 && x + wW > maxW) newLine();
         var wx = 0, items = [];
         insts.forEach(function (inst) {
           if (x > 0 && x + inst.w > maxW) newLine();
+          var drift = sink + tilt * x;
+          inst.strokes.forEach(function (s) { s.forEach(function (p) { p[1] += drift; }); });
           inst.line = lines.length;   // Zeilenindex und x-Position für den Seitenexport
           inst.lx = x;
           line.push({ inst: inst, x: x });
@@ -453,7 +510,7 @@
     var warn = $('missing');
     if (L.missing.length) {
       warn.hidden = false;
-      warn.textContent = 'Noch nicht aufgenommen, wird übersprungen: ' + L.missing.join(' ');
+      warn.textContent = 'Diese Zeichen gibt es nicht, sie werden übersprungen: ' + L.missing.join(' ');
     } else {
       warn.hidden = true;
     }
@@ -485,8 +542,8 @@
     var EM = EXPORT_EM, padX = PADX, padY = PADY;
     var minX = Infinity, maxX = -Infinity;
     items.forEach(function (it) {
-      minX = Math.min(minX, it.x);
-      maxX = Math.max(maxX, it.x + it.inst.w);
+      minX = Math.min(minX, it.x + it.inst.x0);
+      maxX = Math.max(maxX, it.x + it.inst.x1);
     });
     var cv = document.createElement('canvas');
     cv.width = Math.ceil((maxX - minX + 2 * padX) * EM);
@@ -496,7 +553,7 @@
       drawStrokes(ctx, it.inst.strokes, (it.x - minX + padX) * EM, padY * EM, EM, o.color, o.pen, it.inst.lw);
     });
     return new Promise(function (res) {
-      cv.toBlob(function (blob) { res({ blob: blob, w: cv.width, h: cv.height }); }, 'image/png');
+      cv.toBlob(function (blob) { res({ blob: blob, w: cv.width, h: cv.height, x0: minX }); }, 'image/png');
     });
   }
 
@@ -598,7 +655,7 @@
         var r = await renderUnit(u.items, o);
         images.push({
           png: new Uint8Array(await r.blob.arrayBuffer()),
-          x: P.left + (u.lx - PADX) * size,
+          x: P.left + (u.lx + r.x0 - PADX) * size,
           y: P.top + u.line * lh * size - PADY * size,
           w: r.w * size / EXPORT_EM,
           h: r.h * size / EXPORT_EM
@@ -699,5 +756,5 @@
 
   /* ---------- Start ---------- */
   refreshWrite();
-  sizePad();
+  showTab(settings.style === 'own' ? 'write' : 'text');   // Aufnehmen ist freiwillig
 })();
