@@ -25,7 +25,7 @@ button, .filebtn, select {
   font: inherit; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--line);
   background: var(--card); color: inherit; min-height: 44px;
 }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.primary, .filebtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 button.danger { color: var(--danger); }
 .filebtn { display: inline-flex; align-items: center; cursor: pointer; }
 button:active, .filebtn:active { opacity: .7; }
@@ -40,6 +40,14 @@ button:active, .filebtn:active { opacity: .7; }
 .sheetbar .progress { margin: 0; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 15px; }
 .learned { margin: 4px 0 8px; padding: 8px 12px; border-radius: 10px; background: #e8edfd; font-size: 14px; }
+.learned:empty { display: none; }
+.learned.error { background: #fdeaea; color: var(--danger); }
+.import { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px 14px; margin: 12px 0 20px; }
+.import h2 { margin: 12px 0 4px; }
+.bar { height: 6px; border-radius: 3px; margin: 12px 0; overflow: hidden; background: var(--line); }
+.bar::after { content: ''; display: block; width: 30%; height: 100%; border-radius: 3px; background: var(--accent); animation: slide 1.4s ease-in-out infinite alternate; }
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) { .bar::after { width: 100%; animation: none; opacity: .5; } }
 .sheet h3 { margin: 18px 0 8px; font-size: 15px; }
 .cells { display: flex; flex-wrap: wrap; gap: 8px; }
 .cell { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; user-select: none; -webkit-user-select: none; }

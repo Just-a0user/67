@@ -23,6 +23,19 @@
 
 <!-- ============ 1. Schrift aufnehmen ============ -->
 <section id="viewWrite">
+  <div class="import">
+    <h2>Aus deinen Notizbüchern</h2>
+    <p class="muted">Wähle GoodNotes-Notizbücher aus, gern alle auf einmal. Die App liest sie, holt deine Buchstaben und Wörter heraus und schreibt danach damit. Es bleibt alles auf deinem Gerät. In GoodNotes: Dokumente auswählen, exportieren, Format „GoodNotes“ und in „Dateien“ sichern.</p>
+    <div class="row">
+      <label id="importPick" class="filebtn primary">Notizbücher auswählen<input id="fileNotebooks" type="file" multiple hidden></label>
+      <button id="btnImportStop" type="button" hidden>Reicht, jetzt übernehmen</button>
+      <button id="btnImportUse" type="button" class="primary" hidden>Damit schreiben</button>
+    </div>
+    <div id="importBar" class="bar" hidden></div>
+    <div id="importInfo" class="learned" role="status"></div>
+  </div>
+
+  <h2>Selbst schreiben</h2>
   <p class="hint">Schreib mit dem Apple Pencil in die Kästchen, der Finger scrollt. Alles wird von selbst gespeichert. Du musst nicht alles ausfüllen: Was fehlt, ergänzt die App passend zu deiner Schrift. Mit einer zweiten und dritten Runde sieht kein Buchstabe aus wie der andere.</p>
 
   <div class="sheetbar">

@@ -59,7 +59,11 @@
           });
           if (pts.length) strokes.push(pts);
         });
-        if (strokes.length) list.push({ r: v.r, w: Math.max(0.03, num(v.w, 0.3)), strokes: strokes });
+        if (strokes.length) {
+          var one = { r: v.r, w: Math.max(0.03, num(v.w, 0.3)), strokes: strokes };
+          if (v.nb) one.nb = true;                                  // aus einem Notizbuch geholt, nicht im Bogen geschrieben
+          list.push(one);
+        }
       });
       // Jede Variante gehört zu einer Runde; ältere Aufnahmen kennen noch keine
       var used = {};
@@ -221,6 +225,73 @@
   $('btnUndo').addEventListener('click', function () { sheet.undo(); });
   $('btnAddWord').addEventListener('click', function () { addWords($('newWord').value); $('newWord').value = ''; });
   $('btnTextWords').addEventListener('click', function () { addWords(settings.text); });
+
+  /* ---------- Handschrift aus Notizbüchern holen ---------- */
+  var reader = null;
+
+  function importNote(text, bad) { $('importInfo').textContent = text; $('importInfo').classList.toggle('error', !!bad); }
+  function importBusy(on) {
+    $('importPick').hidden = on;
+    $('btnImportStop').hidden = !on;
+    $('importBar').hidden = !on;
+  }
+
+  // Neues ersetzt früher Eingelesenes. Was im Bogen selbst geschrieben wurde, bleibt.
+  function mergeImport(found) {
+    var fresh = sanitizeGlyphs(found);
+    Object.keys(fresh).forEach(function (k) {
+      var own = (glyphs[k] || []).filter(function (v) { return !v.nb; }), used = {};
+      own.forEach(function (v) { used[v.r] = true; });
+      fresh[k].slice(0, Math.max(0, 5 - own.length)).forEach(function (v) {
+        v.r = 0; while (used[v.r]) v.r++;
+        used[v.r] = true;
+        own.push(v);
+      });
+      glyphs[k] = own;
+    });
+    profileFresh = false;
+    save(STORE_G, glyphs);
+    settings.round = 0;
+    setSetting('style', 'own');
+    refreshWrite();
+  }
+
+  function importDone(d) {
+    var keys = Object.keys(d.glyphs), single = keys.filter(function (k) { return Array.from(k).length === 1; });
+    var errors = d.sum.errors.slice(0, 3).join('. ');
+    if (!d.sum.books) { importNote('Das hat nicht geklappt. ' + errors, true); return; }
+    if (!d.sum.strokes) { importNote('In den Notizbüchern sind keine Stiftstriche. Reine PDFs und getippter Text helfen hier nicht. ' + errors, true); return; }
+    if (single.length < 5) { importNote('Ich konnte zu wenig sicher lesen (' + d.words + ' Wörter). Nimm Notizbücher mit mehr Fließtext, oder schreib unten in die Kästchen.', true); return; }
+    if (d.gap) settings.wordGap = d.gap;                 // so weit setzt du Wörter auseinander
+    mergeImport(d.glyphs);
+    var gaps = CHARS.filter(function (c) { return /[a-zäöüßA-ZÄÖÜ0-9]/.test(c) && !ownVariants(c); }), rest = gaps.length - 16;
+    if (rest > 3) gaps = gaps.slice(0, 16).concat('und ' + rest + ' weitere');
+    importNote('Fertig: ' + d.words + ' Wörter auf ' + d.sum.pages + (d.sum.pages === 1 ? ' Seite' : ' Seiten') + ' gelesen, daraus ' + single.length + ' Zeichen und ' + (keys.length - single.length) +
+      ' Kombinationen und Wörter übernommen. ' + (gaps.length ? 'Nicht gefunden: ' + gaps.join(' ') + '. Die ergänzt die App passend, oder du schreibst sie unten selbst. ' : '') +
+      'Schau unten kurz drüber: Ist etwas falsch, tippe auf × und schreib es neu.' + (errors ? ' Übersprungen: ' + errors + '.' : ''));
+    $('btnImportUse').hidden = false;
+  }
+
+  $('fileNotebooks').addEventListener('change', function () {
+    var files = Array.from(this.files);
+    this.value = '';
+    if (!files.length || reader) return;
+    $('btnImportUse').hidden = true;
+    importBusy(true);
+    importNote('Wird vorbereitet …');
+    reader = new Worker('import-worker.js');
+    function over() { reader.terminate(); reader = null; importBusy(false); }
+    reader.onmessage = function (e) {
+      var m = e.data;
+      if (m.step) importNote('„' + m.step.book + '“: Seite ' + m.step.pages + ', ' + m.step.words + ' Wörter gelesen, ' + m.step.found + ' verschiedene Zeichen gefunden');
+      if (m.done) { over(); importDone(m.done); }
+      if (m.error) { over(); importNote(m.error, true); }
+    };
+    reader.onerror = function (e) { e.preventDefault(); over(); importNote('Das Einlesen ist abgebrochen. Versuch es mit weniger Notizbüchern auf einmal.', true); };
+    reader.postMessage({ files: files, combos: LIGATURES });
+  });
+  $('btnImportStop').addEventListener('click', function () { if (reader) { reader.postMessage({ stop: true }); importNote('Wird abgeschlossen …'); } });
+  $('btnImportUse').addEventListener('click', function () { showTab('text'); });
 
   function download(blob, name) {
     var a = document.createElement('a');
@@ -410,6 +481,8 @@
     var words = [];
     var tilt = 0, sink = 0;
 
+    var me = ownProfile(), space = me && settings.wordGap ? Math.max(0.1, settings.wordGap - ownSpacing({ spacing: DEFAULTS.spacing }, me)) : SPACE;
+
     // Jede Zeile läuft minimal schief, wie auf unliniertem Papier
     function startLine() {
       x = 0;
@@ -426,7 +499,7 @@
         if (!tok) return;
         if (/^ +$/.test(tok)) {
           for (var i = 0; i < tok.length; i++) {
-            if (x > 0) x += SPACE + (rnd() - 0.5) * 0.04 * o.jitter;
+            if (x > 0) x += space + (rnd() - 0.5) * 0.04 * o.jitter;
           }
           return;
         }

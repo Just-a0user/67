@@ -52,12 +52,17 @@
   }
 
   // Linker und rechter Rand entlang der Schriftneigung. So rücken schräge Buchstaben richtig zusammen.
+  // Unterlängen zählen nicht mit: Der Bogen von f oder g darf unter den Nachbarn reichen.
   function edges(strokes, slant) {
-    var lo = Infinity, hi = -Infinity;
-    strokes.forEach(function (s) {
-      s.forEach(function (p) { var x = p[0] - slant * (BASE - p[1]); lo = Math.min(lo, x); hi = Math.max(hi, x); });
-    });
-    return [lo, hi];
+    function reach(floor) {
+      var lo = Infinity, hi = -Infinity;
+      strokes.forEach(function (s) {
+        s.forEach(function (p) { if (p[1] > floor) return; var x = p[0] - slant * (BASE - p[1]); lo = Math.min(lo, x); hi = Math.max(hi, x); });
+      });
+      return [lo, hi];
+    }
+    var e = reach(BASE + 0.06);
+    return e[0] <= e[1] ? e : reach(Infinity);
   }
 
   // Zeichen der eingebauten Schrift als Striche, { body, marks }
