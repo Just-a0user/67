@@ -7,9 +7,6 @@
   var CHARS = Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß0123456789.,!?-:;()"\'/&@+=%€');
   // Häufige Kombinationen, die man in einem Zug schreibt (freiwillig aufnehmen)
   var LIGATURES = ['ll', 'tt', 'ff', 'ss', 'mm', 'nn', 'ch', 'ck', 'sch', 'st', 'sp', 'qu', 'ei', 'ie', 'au', 'en', 'er', 'el', 'le', 'te', 'in', 'an', 'un', 'nd', 'ng', 'th'];
-  var ITEMS = CHARS.concat(LIGATURES);
-  var CHARSET = {};
-  ITEMS.forEach(function (c) { CHARSET[c] = true; });
 
   // Hilfslinien im Schreibfeld, in Anteilen der Feldhöhe (= 1 em)
   var ASC = 0.2, XH = 0.45, BASE = 0.7, DESC = 0.9;
@@ -19,7 +16,7 @@
   var STORE_S = 'hw67_settings_v1';
 
   var DEFAULTS = {
-    pen: 0.028, color: '#1b2a6b', target: 3, auto: true,
+    pen: 0.028, color: '#1b2a6b', round: 0, finger: false, words: [],
     size: 90, gnSize: 48, jitter: 50, spacing: 0.05, lineHeight: 0.85, unit: 'letter',
     join: true,
     text: 'Hallo Welt!\nSo sieht meine Handschrift aus. 0123456789'
@@ -37,16 +34,17 @@
 
   var glyphs = sanitizeGlyphs(load(STORE_G, {}));
   var settings = Object.assign({}, DEFAULTS, { style: Object.keys(glyphs).length ? 'own' : 'script' }, load(STORE_S, {}));
+  if (!Array.isArray(settings.words)) settings.words = [];
   // Zeichen, die Textprogramme automatisch einsetzen
   var REPLACE = { '„': '"', '“': '"', '”': '"', '‚': "'", '‘': "'", '’': "'", '–': '-', '—': '-', '…': '...', '\u00a0': ' ', '\t': ' ' };
 
   function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
 
   function sanitizeGlyphs(src) {
-    var out = {};
+    var out = Object.create(null);
     if (!src || typeof src !== 'object') return out;
     Object.keys(src).forEach(function (ch) {
-      if (!CHARSET[ch] || !Array.isArray(src[ch])) return;
+      if (!/^\S{1,24}$/.test(ch) || !Array.isArray(src[ch])) return;
       var list = [];
       src[ch].forEach(function (v) {
         if (!v || !Array.isArray(v.strokes)) return;
@@ -61,8 +59,12 @@
           });
           if (pts.length) strokes.push(pts);
         });
-        if (strokes.length) list.push({ w: Math.max(0.03, num(v.w, 0.3)), strokes: strokes });
+        if (strokes.length) list.push({ r: v.r, w: Math.max(0.03, num(v.w, 0.3)), strokes: strokes });
       });
+      // Jede Variante gehört zu einer Runde; ältere Aufnahmen kennen noch keine
+      var used = {};
+      list.forEach(function (v) { if (Number.isInteger(v.r) && v.r >= 0 && v.r < 20 && !used[v.r]) used[v.r] = true; else v.r = null; });
+      list.forEach(function (v) { if (v.r === null) { v.r = 0; while (used[v.r]) v.r++; used[v.r] = true; } });
       if (list.length) out[ch] = list;
     });
     return out;
@@ -100,177 +102,125 @@
   /* ======================================================
      1. SCHRIFT AUFNEHMEN
      ====================================================== */
-  var pad = $('pad');
-  var pctx = pad.getContext('2d');
-  var padW = 0, padH = 0, dpr = 1;
-  var curCh = CHARS[0];
-  var strokes = [];
-  var activeStroke = null;
-  var activeId = null;
-  var penSeen = false;
+  var WORDS = ['und', 'der', 'die', 'das', 'ist', 'ich', 'nicht', 'ein', 'mit', 'auf', 'für', 'von', 'wir', 'sie', 'zu', 'es', 'dass', 'auch'];
+  var profile = null, profileFresh = false;
 
-  function sizePad() {
-    var wrap = $('padWrap');
-    var w = Math.min(wrap.clientWidth || 600, 720);
-    if (w < 50) return;
-    padW = w;
-    padH = Math.round(w * 0.7);
-    dpr = window.devicePixelRatio || 1;
-    pad.width = Math.round(padW * dpr);
-    pad.height = Math.round(padH * dpr);
-    pad.style.width = padW + 'px';
-    pad.style.height = padH + 'px';
-    redrawPad();
-  }
-
-  function guide(y, color, width) {
-    pctx.strokeStyle = color;
-    pctx.lineWidth = width;
-    pctx.beginPath();
-    pctx.moveTo(0, y * padH);
-    pctx.lineTo(padW, y * padH);
-    pctx.stroke();
-  }
-
-  function redrawPad() {
-    if (!padW) return;
-    pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    pctx.clearRect(0, 0, padW, padH);
-    pctx.fillStyle = '#fff';
-    pctx.fillRect(0, 0, padW, padH);
-    guide(ASC, '#e3e8f7', 1);
-    guide(XH, '#e3e8f7', 1);
-    guide(DESC, '#e3e8f7', 1);
-    guide(BASE, '#9db1ee', 2);
-    drawStrokes(pctx, strokes, 0, 0, padH, settings.color, settings.pen, 1);
-  }
-
-  function addPoint(e) {
-    var r = pad.getBoundingClientRect();
-    var x = (e.clientX - r.left) / r.height;
-    var y = (e.clientY - r.top) / r.height;
-    var p = (e.pointerType === 'pen' && e.pressure > 0) ? e.pressure : 0.5;
-    var last = activeStroke[activeStroke.length - 1];
-    if (last && Math.hypot(x - last[0], y - last[1]) < 0.002) return;
-    activeStroke.push([x, y, p]);
-  }
-
-  pad.addEventListener('pointerdown', function (e) {
-    if (e.pointerType === 'pen') penSeen = true;
-    if (e.pointerType === 'touch' && penSeen) return;   // Handballen ignorieren, sobald ein Pencil benutzt wurde
-    if (activeStroke) return;
-    e.preventDefault();
-    try { pad.setPointerCapture(e.pointerId); } catch (err) { /* egal */ }
-    activeId = e.pointerId;
-    activeStroke = [];
-    addPoint(e);
-    strokes.push(activeStroke);
-    redrawPad();
-  });
-  pad.addEventListener('pointermove', function (e) {
-    if (!activeStroke || e.pointerId !== activeId) return;
-    e.preventDefault();
-    var list = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
-    if (list.length) list.forEach(addPoint); else addPoint(e);
-    redrawPad();
-  });
-  function endStroke(e) {
-    if (!activeStroke || e.pointerId !== activeId) return;
-    activeStroke = null;
-    activeId = null;
-    redrawPad();
-  }
-  pad.addEventListener('pointerup', endStroke);
-  pad.addEventListener('pointercancel', endStroke);
-  pad.addEventListener('contextmenu', function (e) { e.preventDefault(); });
-
-  function r4(v) { return Math.round(v * 10000) / 10000; }
-
-  function saveVariant() {
-    if (!strokes.length) return;
-    var minX = Infinity, maxX = -Infinity;
-    strokes.forEach(function (s) { s.forEach(function (p) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); }); });
-    var out = strokes.map(function (s) {
-      return s.map(function (p) { return [r4(p[0] - minX), r4(p[1]), Math.round(p[2] * 100) / 100]; });
-    });
-    if (!glyphs[curCh]) glyphs[curCh] = [];
-    glyphs[curCh].push({ w: r4(Math.max(0.03, maxX - minX)), strokes: out });
-    save(STORE_G, glyphs);
-    strokes = [];
-    var n = glyphs[curCh].length;
-    if (settings.auto && n >= settings.target) {
-      var i = ITEMS.indexOf(curCh);
-      curCh = ITEMS[(i + 1) % ITEMS.length];
+  // Was die App über die eigene Handschrift gelernt hat (null, solange nichts aufgenommen ist)
+  function getProfile() {
+    if (!profileFresh) {
+      profile = HWStyle.learn(glyphs, HW_FONTS);
+      if (profile) {
+        var pr = [];
+        Object.keys(glyphs).forEach(function (k) { glyphs[k].forEach(function (v) { v.strokes.forEach(function (st) { st.forEach(function (p) { pr.push(p[2]); }); }); }); });
+        pr.sort(function (x, y) { return x - y; });
+        profile.pressure = pf(pr[pr.length >> 1]);
+        profile.derived = {};
+      }
+      profileFresh = true;
     }
-    refreshWrite();
+    return profile;
   }
 
-  function selectChar(ch) {
-    curCh = ch;
-    strokes = [];
-    refreshWrite();
+  function ownVariants(ch) {
+    if (glyphs[ch]) return glyphs[ch];
+    var p = getProfile();
+    if (!p) return null;
+    if (!(ch in p.derived)) p.derived[ch] = HWStyle.derive(ch, glyphs);
+    return p.derived[ch];
   }
 
-  function buildGrid() {
-    var g = $('charGrid');
-    g.innerHTML = '';
-    var done = 0;
-    ITEMS.forEach(function (ch) {
-      var n = (glyphs[ch] || []).length;
-      if (n >= settings.target && ITEMS.indexOf(ch) < CHARS.length) done++;
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'ch' + (ch === curCh ? ' sel' : '') + (n >= settings.target ? ' done' : (n > 0 ? ' some' : ''));
-      var t = document.createElement('span');
-      t.textContent = ch;
-      b.appendChild(t);
-      if (n) { var c = document.createElement('i'); c.textContent = n; b.appendChild(c); }
-      b.addEventListener('click', function () { selectChar(ch); });
-      g.appendChild(b);
-    });
-    $('progress').textContent = done + ' von ' + CHARS.length + ' Zeichen mit mindestens ' + settings.target + ' Varianten';
+  function describe() {
+    var p = getProfile();
+    if (!p) return 'Noch nichts geschrieben. Schon mit ein paar Buchstaben passt sich der Rest an deine Schrift an.';
+    var tilt = p.ownSlant > 0.12 ? 'nach rechts geneigt' : p.ownSlant < -0.12 ? 'nach links geneigt' : 'aufrecht';
+    var link = !p.sawJoins ? 'Schreib ein paar Kombinationen oder Wörter, dann lernt die App auch, wie du verbindest'
+      : p.connect > 0.7 ? 'du verbindest die Buchstaben' : p.connect < 0.25 ? 'du setzt zwischen Buchstaben ab' : 'du verbindest manche Buchstaben';
+    return 'Erkannt: ' + (p.base === 'print' ? 'Druckschrift' : 'Schreibschrift') + ', ' + tilt + (!p.sawJoins ? '. ' : ', ') + link + '.';
   }
 
-  function buildVariants() {
-    var box = $('variants');
-    box.innerHTML = '';
-    (glyphs[curCh] || []).forEach(function (v, idx) {
-      var d = document.createElement('div');
-      d.className = 'variant';
-      var cv = document.createElement('canvas');
-      var s = 82, ratio = 2;
-      cv.width = s * ratio; cv.height = s * ratio;
-      var c = cv.getContext('2d');
-      c.setTransform(ratio, 0, 0, ratio, 0, 0);
-      var size = Math.min(s, (s - 14) / Math.max(v.w, 0.01));
-      drawStrokes(c, v.strokes, (s - v.w * size) / 2, (s - size) / 2 + 0.05 * size, size, settings.color, settings.pen, 1);
-      d.appendChild(cv);
-      var del = document.createElement('button');
-      del.type = 'button';
-      del.textContent = '×';
-      del.setAttribute('aria-label', 'Variante löschen');
-      del.addEventListener('click', function () {
-        glyphs[curCh].splice(idx, 1);
-        if (!glyphs[curCh].length) delete glyphs[curCh];
-        save(STORE_G, glyphs);
-        refreshWrite();
-      });
-      d.appendChild(del);
-      box.appendChild(d);
-    });
+  var saveTimer = null;
+  function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 500); }
+  function saveNow() { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; save(STORE_G, glyphs); } }
+  window.addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) saveNow(); });
+
+  var sheet = HWSheet.create($('sheet'), {
+    settings: settings,
+    sections: function () {
+      function pick(re) { return CHARS.filter(function (c) { return re.test(c); }); }
+      return [
+        { title: 'Kleinbuchstaben', items: pick(/[a-zäöüß]/) },
+        { title: 'Großbuchstaben', items: pick(/[A-ZÄÖÜ]/) },
+        { title: 'Zahlen', items: pick(/[0-9]/) },
+        { title: 'Satzzeichen', items: pick(/[^a-zäöüßA-ZÄÖÜ0-9]/) },
+        { title: 'Kombinationen: so, wie du sie sonst auch schreibst', items: LIGATURES },
+        { title: 'Häufige Wörter', items: WORDS },
+        { title: 'Deine eigenen Wörter', items: customWords(), custom: true }
+      ];
+    },
+    get: function (key) { return glyphs[key]; },
+    set: function (key, list) {
+      var first = !Object.keys(glyphs).length;
+      if (list.length) glyphs[key] = list; else delete glyphs[key];
+      profileFresh = false;
+      if (first && list.length) setSetting('style', 'own');     // wer schreibt, will seine Schrift auch benutzen
+      saveSoon();
+      sheetStatus();
+    },
+    removeWord: function (key) {
+      settings.words = settings.words.filter(function (w) { return w !== key; });
+      save(STORE_S, settings);
+      sheet.build();
+    },
+    draw: function (ctx, strokes, size) { drawStrokes(ctx, strokes, 0, 0, size, settings.color, settings.pen, 1); }
+  });
+
+  function customWords() {
+    var known = LIGATURES.concat(WORDS, CHARS), out = settings.words.slice();
+    Object.keys(glyphs).forEach(function (k) { if (out.indexOf(k) < 0) out.push(k); });
+    return out.filter(function (k) { return known.indexOf(k) < 0; });
+  }
+
+  function addWords(text) {
+    var list = cleanText(text).split(/[^A-Za-zÀ-ÿ]+/).filter(function (w) { return w.length > 1 && w.length <= 14; });
+    list.forEach(function (w) { if (settings.words.indexOf(w) < 0 && settings.words.length < 60) settings.words.push(w); });
+    save(STORE_S, settings);
+    sheet.build();
+  }
+
+  function rounds() {
+    var n = 5;
+    Object.keys(glyphs).forEach(function (k) { glyphs[k].forEach(function (v) { n = Math.max(n, v.r + 1); }); });
+    return n;
+  }
+
+  function sheetStatus() {
+    var done = CHARS.filter(function (c) { return (glyphs[c] || []).some(function (v) { return v.r === settings.round; }); }).length;
+    var extra = Object.keys(glyphs).filter(function (k) { return Array.from(k).length > 1; }).length;
+    $('progress').textContent = 'Runde ' + (settings.round + 1) + ': ' + done + ' von ' + CHARS.length + ' Zeichen, ' + extra + ' Kombinationen und Wörter';
+    $('learned').textContent = describe();
   }
 
   function refreshWrite() {
-    $('curChar').textContent = curCh;
-    $('curCount').textContent = (glyphs[curCh] || []).length + ' Variante(n) gespeichert';
-    buildGrid();
-    buildVariants();
-    redrawPad();
+    if (settings.round >= rounds()) settings.round = 0;
+    var sel = $('round');
+    sel.textContent = '';
+    for (var i = 0; i < rounds(); i++) sel.appendChild(new Option('Runde ' + (i + 1), i));
+    sel.value = settings.round;
+    sheet.build();
+    sheet.setRound(settings.round);
+    sheetStatus();
   }
 
-  $('btnUndo').addEventListener('click', function () { strokes.pop(); redrawPad(); });
-  $('btnClear').addEventListener('click', function () { strokes = []; redrawPad(); });
-  $('btnSave').addEventListener('click', saveVariant);
+  $('round').addEventListener('change', function () {
+    settings.round = Number(this.value);
+    save(STORE_S, settings);
+    sheet.setRound(settings.round);
+    sheetStatus();
+  });
+  $('btnUndo').addEventListener('click', function () { sheet.undo(); });
+  $('btnAddWord').addEventListener('click', function () { addWords($('newWord').value); $('newWord').value = ''; });
+  $('btnTextWords').addEventListener('click', function () { addWords(settings.text); });
 
   function download(blob, name) {
     var a = document.createElement('a');
@@ -297,6 +247,8 @@
         if (!count) { alert('In der Datei wurde keine Handschrift gefunden.'); return; }
         if (!confirm(count + ' Zeichen laden? Die aktuelle Handschrift wird ersetzt.')) return;
         glyphs = g;
+        profileFresh = false;
+        setSetting('style', 'own');
         save(STORE_G, glyphs);
         refreshWrite();
       } catch (err) { alert('Datei konnte nicht gelesen werden.'); }
@@ -305,9 +257,10 @@
   });
   $('btnWipe').addEventListener('click', function () {
     if (!confirm('Wirklich die komplette Handschrift löschen?')) return;
-    glyphs = {};
+    glyphs = Object.create(null);
+    profileFresh = false;
     save(STORE_G, glyphs);
-    strokes = [];
+    setSetting('style', 'script');
     refreshWrite();
   });
 
@@ -331,10 +284,14 @@
     return { jitter: settings.jitter / 100, spacing: settings.spacing, pen: settings.pen, color: settings.color };
   }
 
+  function ownProfile() { return settings.style === 'own' ? getProfile() : null; }
+
   // Buchstabe aus einer eingebauten Handschrift. "hand" ist die Haltung für das ganze Wort.
+  // In der eigenen Schrift wird er in Höhe, Breite und Neigung an die gelernte Hand angepasst.
   function makeBuiltin(ch, rnd, o, hand) {
-    var font = HW_FONTS[settings.style] || HW_FONTS.script;
-    var g = font[ch];
+    var me = ownProfile();
+    var font = HW_FONTS[me ? me.base : settings.style] || HW_FONTS.script;
+    var g = font[ch] || HW_FONTS.script[ch];
     if (!g) return null;
     var j = o.jitter;
     function r(a) { return (rnd() - 0.5) * 2 * a * j; }
@@ -344,8 +301,14 @@
     function place(flat) {
       var out = [];
       for (var i = 0; i < flat.length; i += 2) {
-        var h = (BASE - flat[i + 1] / 1000) * sy;       // Höhe über der Grundlinie
-        var x = flat[i] / 1000 * sx + slant * h + bend * Math.sin(h * 9 + ph);
+        var x = flat[i] / 1000, h = BASE - flat[i + 1] / 1000;       // Höhe über der Grundlinie
+        if (me) {
+          var h2 = HWStyle.mapHeight(me, ch, h);
+          x = (x - me.refSlant * h) * me.width + me.ownSlant * h2;
+          h = h2;
+        }
+        h *= sy;
+        x = x * sx + slant * h + bend * Math.sin(h * 9 + ph);
         minX = Math.min(minX, x); maxX = Math.max(maxX, x);
         out.push([x, BASE - h + dy, 0.5]);
       }
@@ -355,15 +318,34 @@
       var mx = r(0.025), my = r(0.025);                 // i-Punkte sitzen nie genau gleich
       return s.map(function (p) { return [p[0] + mx, p[1] + my, p[2]]; });
     });
+    var right = Math.max(0.03, maxX);
+    if (me) {                                           // wie eigene Buchstaben: links bündig, gelernter Abstand
+      var e = HWStyle.edges(body, me.ownSlant);
+      body.concat(marks).forEach(function (s) { s.forEach(function (p) { p[0] -= e[0]; }); });
+      maxX -= e[0];
+      right = e[1] - e[0];
+      adv = right + ownSpacing(o, me);
+    } else {
+      adv += o.spacing - DEFAULTS.spacing;
+    }
     return {
       ch: ch, body: body, marks: marks, strokes: body.concat(marks), builtin: true, chain: hand.chain,
-      w: Math.max(0.03, maxX), lw: 1,
-      adv: Math.max(0.03, adv + (o.spacing - DEFAULTS.spacing) + r(0.012))
+      connect: me ? me.connect : (settings.style === 'print' ? 0 : null),
+      w: Math.max(0.03, maxX), right: right, skew: me ? me.ownSlant : 0, lw: 1,
+      adv: Math.max(0.03, adv + r(0.012))
     };
   }
 
+  // Gelernter Abstand, der Regler verschiebt ihn nur noch. Ohne Vorbild: Schreibschrift geht nahtlos ineinander über.
+  function ownSpacing(o, me) {
+    var usual = me.spacing !== null ? me.spacing : (me.base === 'print' ? DEFAULTS.spacing : 0);
+    return usual + o.spacing - DEFAULTS.spacing;
+  }
+
   function finish(inst, rnd, o) {
-    if (inst.builtin) inst.strokes = inst.strokes.map(function (s) { return HWJoin.liven(s, rnd, o.jitter); });
+    inst.strokes = inst.strokes.map(function (s) {
+      return inst.builtin ? HWJoin.liven(s, rnd, o.jitter) : HWJoin.smooth(s, 0.014);
+    });
     inst.x0 = Infinity; inst.x1 = -Infinity;
     inst.strokes.forEach(function (s) { s.forEach(function (p) { inst.x0 = Math.min(inst.x0, p[0]); inst.x1 = Math.max(inst.x1, p[0]); }); });
     return inst;
@@ -371,7 +353,8 @@
 
   // Erzeugt eine zufällig leicht veränderte Kopie eines Buchstabens
   function makeInstance(ch, rnd, o, last, hand) {
-    var vs = settings.style === 'own' ? glyphs[ch] : null;
+    var me = ownProfile();
+    var vs = me ? ownVariants(ch) : null;
     if (!vs || !vs.length) return makeBuiltin(ch, rnd, o, hand);
     var idx = Math.floor(rnd() * vs.length);
     if (vs.length > 1 && idx === last[ch]) idx = (idx + 1 + Math.floor(rnd() * (vs.length - 1))) % vs.length;
@@ -381,13 +364,13 @@
 
     var rot = (rnd() - 0.5) * 2 * 0.10 * j;
     var sc = 1 + (rnd() - 0.5) * 2 * 0.08 * j;
-    var dy = (rnd() - 0.5) * 2 * 0.018 * j;
+    var dy = HWStyle.settle(ch, v.strokes, me) + (rnd() - 0.5) * 2 * 0.018 * j;
     var amp = 0.006 * j;
     var ph1 = rnd() * 6.283, ph2 = rnd() * 6.283;
     var cx = v.w / 2, cy = BASE;
     var cos = Math.cos(rot), sin = Math.sin(rot);
 
-    var minX = Infinity, maxX = -Infinity;
+    var maxX = -Infinity;
     var out = v.strokes.map(function (s) {
       return s.map(function (p) {
         var X = (p[0] - cx) * sc, Y = (p[1] - cy) * sc;
@@ -395,27 +378,31 @@
         var ry = X * sin + Y * cos + cy + dy;
         rx += amp * Math.sin(ry * 14 + ph1);
         ry += amp * Math.sin(rx * 14 + ph2);
-        if (rx < minX) minX = rx;
         if (rx > maxX) maxX = rx;
         return [rx, ry, p[2]];
       });
     });
-    out.forEach(function (s) { s.forEach(function (p) { p[0] -= minX; }); });
-
-    var w = Math.max(0.03, maxX - minX);
+    var e = HWStyle.edges(out, me.ownSlant), right = Math.max(0.03, e[1] - e[0]);
+    out.forEach(function (s) { s.forEach(function (p) { p[0] -= e[0]; }); });
     return {
       ch: ch,
       strokes: out,
-      w: w,
-      lw: 1 + (rnd() - 0.5) * 0.2 * j,
-      adv: w + o.spacing + (rnd() - 0.5) * 0.03 * j
+      w: Math.max(0.03, maxX - e[0]), right: right, skew: me.ownSlant,
+      lw: (1 + (rnd() - 0.5) * 0.2 * j) / me.pressure,     // Dicke bestimmt der Regler, nicht der Grunddruck
+      chain: hand.chain, connect: me.connect,
+      adv: right + ownSpacing(o, me) + (rnd() - 0.5) * 0.03 * j
     };
+  }
+
+  function cleanText(text) {
+    return Array.from(text.normalize('NFC').replace(/\r/g, '')).map(function (c) { return REPLACE[c] || c; }).join('');
   }
 
   function layout(text, o, maxW) {
     var rnd = mulberry32(seed);
     var last = {};
-    var missing = {};
+    var missing = {}, filled = {};
+    var combos = ownProfile() ? Object.keys(glyphs).filter(function (k) { return Array.from(k).length > 1; }) : [];
     var lines = [];
     var line = [];
     var x = 0;
@@ -432,7 +419,7 @@
     function newLine() { lines.push(line); line = []; startLine(); }
     startLine();
 
-    text = Array.from(text.normalize('NFC').replace(/\r/g, '')).map(function (c) { return REPLACE[c] || c; }).join('');
+    text = cleanText(text);
     text.split('\n').forEach(function (para, pi) {
       if (pi > 0) newLine();
       para.split(/( +)/).forEach(function (tok) {
@@ -449,11 +436,19 @@
           scale: 1 + (rnd() - 0.5) * 0.08 * o.jitter,
           chain: 6 + Math.floor(rnd() * 9)          // nach so vielen Buchstaben setzt der Stift ab
         };
-        HWJoin.tokenize(tok, function (k) { return settings.style === 'own' && !!glyphs[k]; }, LIGATURES).forEach(function (ch) {
+        HWJoin.tokenize(tok, function () { return true; }, combos).forEach(function (ch) {
           var inst = makeInstance(ch, rnd, o, last, hand);
           if (inst) insts.push(inst); else missing[ch] = true;
+          if (inst && ownProfile() && !ownVariants(ch)) filled[ch] = true;
         });
         if (!insts.length) return;
+        if (ownProfile()) {                             // Ziffern und Satzzeichen brauchen Luft, auch in Schreibschrift
+          var tight = Math.max(0, DEFAULTS.spacing - ownSpacing({ spacing: DEFAULTS.spacing }, ownProfile()));
+          insts.forEach(function (a, i) {
+            var b = insts[i + 1];
+            if (b && !(/[A-Za-zÀ-ÿ]$/.test(a.ch) && /^[A-Za-zÀ-ÿ]/.test(b.ch))) a.adv += tight;
+          });
+        }
         if (settings.join) insts = HWJoin.joinWord(insts);
         insts.forEach(function (i) { finish(i, rnd, o); });
         var wW = insts.reduce(function (s, i) { return s + i.adv; }, 0);
@@ -473,7 +468,7 @@
       });
     });
     lines.push(line);
-    return { lines: lines, letters: letters, words: words, missing: Object.keys(missing) };
+    return { lines: lines, letters: letters, words: words, missing: Object.keys(missing), filled: Object.keys(filled) };
   }
 
   function renderPreview() {
@@ -512,6 +507,11 @@
     } else {
       warn.hidden = true;
     }
+    var note = $('filled');
+    note.hidden = !L.filled.length && !(settings.style === 'own' && !getProfile());
+    note.textContent = L.filled.length
+      ? 'Noch nicht von dir geschrieben, an deine Schrift angepasst ergänzt: ' + L.filled.join(' ')
+      : 'Du hast noch nichts geschrieben. Bis dahin siehst du die eingebaute Schreibschrift.';
   }
 
   var previewTimer = null;
@@ -629,7 +629,7 @@
   function inkWidth(inst, s, o, size) {
     if (inst.builtin) return o.pen * size * (s.length < 6 ? 1.4 : 1);
     var p = s.map(function (q) { return q[2]; }).sort(function (x, y) { return x - y; });
-    return o.pen * size * pf(p[p.length >> 1]);
+    return o.pen * size * inst.lw * pf(p[p.length >> 1]);
   }
 
   // Verteilt die Zeilen auf Seiten und liefert je Seite die Stiftstriche in Schreibreihenfolge
@@ -721,34 +721,44 @@
     return (Math.round(v * 100) / 100).toString();
   }
 
-  document.querySelectorAll('[data-set]').forEach(function (el) {
-    var k = el.dataset.set;
-    if (el.type === 'checkbox') el.checked = !!settings[k]; else el.value = settings[k];
+  function showSetting(k) {
+    document.querySelectorAll('[data-set="' + k + '"]').forEach(function (el) {
+      if (el.type === 'checkbox') el.checked = !!settings[k]; else el.value = settings[k];
+    });
     var out = document.querySelector('[data-val="' + k + '"]');
     if (out) out.textContent = fmt(k, settings[k]);
+  }
+
+  function setSetting(k, v) {
+    settings[k] = v;
+    save(STORE_S, settings);
+    showSetting(k);
+  }
+
+  document.querySelectorAll('[data-set]').forEach(function (el) {
+    var k = el.dataset.set;
+    showSetting(k);
     el.addEventListener('input', function () {
-      var v;
-      if (el.type === 'checkbox') v = el.checked;
-      else if (el.type === 'range' || el.type === 'number') v = num(el.value, DEFAULTS[k]);
-      else v = el.value;
-      if (k === 'target') v = Math.min(10, Math.max(1, Math.round(v)));
+      var v = el.type === 'checkbox' ? el.checked : el.type === 'range' ? num(el.value, DEFAULTS[k]) : el.value;
       settings[k] = v;
       save(STORE_S, settings);
+      var out = document.querySelector('[data-val="' + k + '"]');
       if (out) out.textContent = fmt(k, v);
-      if (k === 'pen' || k === 'color') { redrawPad(); buildVariants(); }
-      if (k === 'target') buildGrid();
+      if (k === 'finger') $('sheet').classList.toggle('finger', v);
       schedulePreview();
     });
   });
 
   /* ---------- Tabs ---------- */
+  var sheetWidth = 0;
   function showTab(which) {
     var w = which === 'write';
     $('viewWrite').hidden = !w;
     $('viewText').hidden = w;
     $('tabWrite').classList.toggle('active', w);
     $('tabText').classList.toggle('active', !w);
-    if (w) sizePad(); else renderPreview();
+    sheetWidth = window.innerWidth;
+    if (w) refreshWrite(); else renderPreview();
   }
   $('tabWrite').addEventListener('click', function () { showTab('write'); });
   $('tabText').addEventListener('click', function () { showTab('text'); });
@@ -757,11 +767,11 @@
   window.addEventListener('resize', function () {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(function () {
-      if (!$('viewWrite').hidden) sizePad(); else renderPreview();
+      if (!$('viewText').hidden) renderPreview();
+      else if (window.innerWidth !== sheetWidth) refreshWrite();   // nur beim Drehen, nicht bei jeder Leiste
     }, 150);
   });
 
   /* ---------- Start ---------- */
-  refreshWrite();
-  showTab(settings.style === 'own' ? 'write' : 'text');   // Aufnehmen ist freiwillig
+  showTab('text');
 })();

@@ -13,9 +13,9 @@ USE RESTRICTION: This distribution of the Hershey Fonts may be used by anyone fo
    - The format of the Font data in this distribution was originally created by James Hurt, Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821 (mit-eddie!ci-dandelion!hurt)
 2. The font data in this distribution may be converted into any other format *EXCEPT* the format distributed by the U.S. NTIS where each point is described in eight bytes as "xxx yyy:", where xxx and yyy are the coordinate values as ASCII numbers.
 
-## `allure`: EMS Allure
+## `allure`: EMS Allure, `print`: EMS Readability
 
-Von Sheldon B. Michaels, SIL Open Font License 1.1. Abgeleitet von Allura (Rob Leuschke, TypeSETit). Die umgewandelten Daten stehen weiter unter der OFL.
+Von Sheldon B. Michaels, SIL Open Font License 1.1. EMS Allure ist abgeleitet von Allura (Rob Leuschke, TypeSETit), EMS Readability von Source Sans Pro Light (Paul D. Hunt, Adobe). Die umgewandelten Daten stehen weiter unter der OFL.
 
 ```
 -----------------------------------------------------------

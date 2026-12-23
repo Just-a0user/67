@@ -1,12 +1,12 @@
 /* Schreibt wie ein Mensch: ganze Wortteile in einem Zug, i-Punkte und t-Striche erst danach.
- * Ein "Buchstabe" ist { ch, strokes, w, adv, lw, body?, marks?, builtin? }; Punkte sind [x, y, Druck] in em.
+ * Ein "Buchstabe" ist { ch, strokes, w, right, adv, lw, body?, marks?, builtin?, skew?, connect? }; Punkte sind [x, y, Druck] in em.
  */
 (function (root) {
   'use strict';
 
   var LOWER = /^[a-zß-öø-ÿ]+$/;
   var LETTER = /^[A-Za-zÀ-ÖØ-öø-ÿ]+$/;
-  var OWN_CHAIN = 5;       // eigene Schrift: höchstens so viele Buchstaben ohne Absetzen
+  var BASE = 0.7;          // Grundlinie im Schreibfeld
   var OWN_GAP = 0.65;      // größter Abstand (em), den ein Verbindungsstrich überbrückt
   var BUILTIN_GAP = 0.2;
   var TOUCH = 0.09;        // so nah gilt als "schon verbunden"
@@ -18,18 +18,17 @@
     return l;
   }
 
-  // Trennt in Hauptstriche und Zusätze. null, wenn sich das bei einer eigenen Aufnahme nicht sicher sagen lässt.
+  // Trennt in Hauptstriche und Zusätze (i-Punkt, t-Strich), die beim Verbinden nach hinten rücken.
   function split(inst) {
     if (inst.body) return { body: inst.body, marks: inst.marks };
-    var lens = inst.strokes.map(len);
-    var m = lens.indexOf(Math.max.apply(null, lens));
-    var marks = [];
-    for (var i = 0; i < inst.strokes.length; i++) {
-      if (i === m) continue;
-      if (lens[i] > lens[m] * 0.45) return null;
-      marks.push(inst.strokes[i]);
-    }
-    return { body: [inst.strokes[m]], marks: marks };
+    var lens = inst.strokes.map(len), max = Math.max.apply(null, lens);
+    var body = [], marks = [];
+    inst.strokes.forEach(function (s, i) {
+      var before = body[body.length - 1];
+      var back = before && s[0][0] < before[before.length - 1][0] + 0.02;     // Stift ist nach links zurückgegangen
+      if (lens[i] < max && (lens[i] < 0.06 || (back && lens[i] < max * 0.45))) marks.push(s); else body.push(s);
+    });
+    return { body: body, marks: marks };
   }
 
   // Bogen vom Ende des einen zum Anfang des nächsten Buchstabens
@@ -53,7 +52,7 @@
 
   // Der Stift trifft den nächsten Buchstaben mitten im Strich (z. B. am Bauch von "a" oder am Stamm von "l").
   // Dann fährt er wie beim Schreiben auf der Linie bis zum Anfang zurück und schreibt von dort los.
-  function retrace(p, s) {
+  function retrace(p, s, reach) {
     var total = len(s), run = 0, best = null;
     for (var i = 1; i < s.length; i++) {
       var a = s[i - 1], b = s[i], l = dist(a, b);
@@ -63,7 +62,7 @@
       if (!best || d < best.d) best = { d: d, i: i, m: m };
       run += l;
     }
-    if (!best || best.d > 0.1) return null;
+    if (!best || best.d > reach) return null;
     return [best.m].concat(s.slice(1, best.i).reverse());
   }
 
@@ -86,9 +85,12 @@
   function join(a, b) {
     var builtin = !!(a.builtin && b.builtin);
     if (!LETTER.test(a.ch) || !LETTER.test(b.ch)) return null;
-    if (a.ch.length + b.ch.length > (builtin ? a.chain : OWN_CHAIN)) return null;
+    if (a.ch.length + b.ch.length > a.chain) return null;
+    var habit = typeof a.connect === 'number' ? a.connect : null;            // gelernt: 0 = setzt immer ab, 1 = verbindet immer
+    if (habit !== null && habit < 0.25) return null;
+    var twin = a.ch.slice(-1) === b.ch.charAt(0);                            // ll, tt, ff ...
     var A = split(a), B = split(b);
-    if (!A || !B || !A.body.length || !B.body.length) return null;
+    if (!A.body.length || !B.body.length) return null;
     var aLast = A.body[A.body.length - 1], bFirst = B.body[0];
     if (aLast.length < 2 || bFirst.length < 2) return null;
 
@@ -96,14 +98,16 @@
     var next = shift(bFirst);
     var p = aLast[aLast.length - 1], q = next[0], d = dist(p, q);
     var line;
-    if (d <= TOUCH && builtin) {
+    if (d <= TOUCH) {
       line = aLast.slice(0, -1).concat([[(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2]], next.slice(1));
     } else {
       if (!LOWER.test(a.ch) || !LOWER.test(b.ch)) return null;
       if (q[0] - p[0] < (builtin ? -0.02 : -0.12)) return null;            // müsste zurück
-      if (builtin && p[0] < a.w - 0.06) return null;                       // Buchstabe endet nicht rechts
-      var back = builtin ? retrace(p, next) : null;
-      if (!back && d > (builtin ? BUILTIN_GAP : OWN_GAP)) return null;
+      var edge = p[0] - (a.skew || 0) * (BASE - p[1]);                     // Neigung herausrechnen
+      if (edge < a.right - (builtin ? 0.06 : 0.15)) return null;               // Buchstabe endet nicht rechts
+      var back = retrace(p, next, 0.1);
+      var gap = builtin ? BUILTIN_GAP : (habit !== null ? OWN_GAP * habit : (twin ? OWN_GAP : 0.35));
+      if (!back && d > gap) return null;
       line = back ? aLast.slice(0, -1).concat(back, next) : aLast.concat(connector(p, q), next);
     }
 
@@ -116,10 +120,12 @@
       marks: marks,
       strokes: body.concat(marks),
       w: Math.max(a.w, a.adv + b.w),
+      right: a.adv + b.right, skew: a.skew,
       adv: a.adv + b.adv,
       lw: (a.lw + b.lw) / 2,
       builtin: builtin,
-      chain: a.chain
+      chain: a.chain,
+      connect: a.connect
     };
   }
 
@@ -152,12 +158,14 @@
 
   // Zentripetale Catmull-Rom-Kurve: rundet das Skelett, ohne an Umkehrpunkten zu überschwingen
   function smooth(s, step) {
+    if (s.length === 1) return [s[0].slice()];
     if (s.length < 3) {
       var a = s[0], b = s[s.length - 1], m = Math.max(1, Math.ceil(dist(a, b) / step)), r = [];
-      for (var q = 0; q <= m; q++) r.push([a[0] + (b[0] - a[0]) * q / m, a[1] + (b[1] - a[1]) * q / m, a[2]]);
+      for (var q = 0; q <= m; q++) r.push([a[0] + (b[0] - a[0]) * q / m, a[1] + (b[1] - a[1]) * q / m, a[2] + (b[2] - a[2]) * q / m]);
       return r;
     }
     var pts = s.filter(function (p, i) { return !i || dist(p, s[i - 1]) > 1e-4; });
+    if (pts.length < 3) return smooth(pts, step);
     var n = pts.length, out = [pts[0]];
     function ghost(p, o) { return [2 * p[0] - o[0], 2 * p[1] - o[1], p[2]]; }
     for (var i = 0; i < n - 1; i++) {
@@ -212,5 +220,5 @@
     return moved;
   }
 
-  root.HWJoin = { join: join, joinWord: joinWord, tokenize: tokenize, liven: liven };
+  root.HWJoin = { join: join, joinWord: joinWord, tokenize: tokenize, liven: liven, smooth: smooth, split: split };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

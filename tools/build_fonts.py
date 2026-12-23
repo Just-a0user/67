@@ -17,6 +17,7 @@ NS = {'s': 'http://www.w3.org/2000/svg'}
 STYLES = [  # Schlüssel, Datei, Skalierung (Schrifteinheiten -> Tausendstel em)
     ('script', 'HersheyScript1', 0.72),
     ('allure', 'EMSAllure', 0.70),
+    ('print', 'EMSReadability', 0.68),
 ]
 
 
@@ -97,6 +98,9 @@ def convert(ch, subs, adv, style):
         s = body[0]
         if abs(s[0][1] - 183) < 5 and abs(s[0][0] - adv + 32) < 15 and abs(s[-1][1] - 183) > 5:
             body = [s[::-1]]
+    # Druckschrift: senkrechte Striche von oben nach unten schreiben
+    if style == 'print':
+        body = [s[::-1] if len(s) == 2 and s[1][1] > s[0][1] + 50 else s for s in body]
     merged = []
     for s in body:
         if merged and on_ink(merged[-1][-1], s[0], merged + body, 14):
