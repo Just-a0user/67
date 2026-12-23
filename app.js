@@ -5,8 +5,11 @@
 
   /* ---------- Konstanten ---------- */
   var CHARS = Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÄÖÜäöüß0123456789.,!?-:;()"\'/&@+=%€');
+  // Häufige Kombinationen, die man in einem Zug schreibt (freiwillig aufnehmen)
+  var LIGATURES = ['ll', 'tt', 'ff', 'ss', 'mm', 'nn', 'ch', 'ck', 'sch', 'st', 'sp', 'qu', 'ei', 'ie', 'au', 'en', 'er', 'el', 'le', 'te', 'in', 'an', 'un', 'nd', 'ng', 'th'];
+  var ITEMS = CHARS.concat(LIGATURES);
   var CHARSET = {};
-  CHARS.forEach(function (c) { CHARSET[c] = true; });
+  ITEMS.forEach(function (c) { CHARSET[c] = true; });
 
   // Hilfslinien im Schreibfeld, in Anteilen der Feldhöhe (= 1 em)
   var ASC = 0.2, XH = 0.45, BASE = 0.7, DESC = 0.9;
@@ -18,6 +21,7 @@
   var DEFAULTS = {
     pen: 0.02, color: '#1b2a6b', target: 3, auto: true,
     size: 90, gnSize: 48, jitter: 50, spacing: 0.05, lineHeight: 0.85, unit: 'letter',
+    join: true,
     text: 'Hallo Welt!\nSo sieht meine Handschrift aus. 0123456789'
   };
 
@@ -193,8 +197,8 @@
     strokes = [];
     var n = glyphs[curCh].length;
     if (settings.auto && n >= settings.target) {
-      var i = CHARS.indexOf(curCh);
-      curCh = CHARS[(i + 1) % CHARS.length];
+      var i = ITEMS.indexOf(curCh);
+      curCh = ITEMS[(i + 1) % ITEMS.length];
     }
     refreshWrite();
   }
@@ -209,9 +213,9 @@
     var g = $('charGrid');
     g.innerHTML = '';
     var done = 0;
-    CHARS.forEach(function (ch) {
+    ITEMS.forEach(function (ch) {
       var n = (glyphs[ch] || []).length;
-      if (n >= settings.target) done++;
+      if (n >= settings.target && ITEMS.indexOf(ch) < CHARS.length) done++;
       var b = document.createElement('button');
       b.type = 'button';
       b.className = 'ch' + (ch === curCh ? ' sel' : '') + (n >= settings.target ? ' done' : (n > 0 ? ' some' : ''));
@@ -391,11 +395,12 @@
           return;
         }
         var insts = [];
-        Array.from(tok).forEach(function (ch) {
+        HWJoin.tokenize(tok, function (k) { return !!glyphs[k]; }, LIGATURES).forEach(function (ch) {
           var inst = makeInstance(ch, rnd, o, last);
           if (inst) insts.push(inst); else missing[ch] = true;
         });
         if (!insts.length) return;
+        if (settings.join) insts = HWJoin.joinWord(insts);
         var wW = insts.reduce(function (s, i) { return s + i.adv; }, 0);
         if (x > 0 && x + wW > maxW) newLine();
         var wx = 0, items = [];
@@ -466,7 +471,7 @@
   function partLabel(unit, items) {
     if (unit === 'letter') {
       var ch = items[0].inst.ch;
-      return /^[A-Za-z0-9]$/.test(ch) ? ch : 'u' + ch.codePointAt(0).toString(16);
+      return /^[A-Za-z0-9]+$/.test(ch) ? ch : 'u' + ch.codePointAt(0).toString(16);
     }
     var s = items.map(function (it) { return it.inst.ch; }).join('');
     s = s.replace(/[^A-Za-z0-9]/g, '_').slice(0, 20);
