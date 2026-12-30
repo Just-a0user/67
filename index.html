@@ -35,6 +35,21 @@
     <div id="importInfo" class="learned" role="status"></div>
   </div>
 
+  <div id="draft" hidden>
+    <h2 id="draftTitle"></h2>
+    <p class="hint">Das sind deine eigenen Buchstaben, jeder ein bisschen anders. Schau sie durch: ↻ schlägt einen neu vor, × löscht ihn, und mit dem Stift schreibst du ihn selbst. Leere Kästchen werden nicht übernommen. Gespeichert wird erst, wenn du zustimmst.</p>
+    <div class="sheetbar">
+      <button id="btnDraftOk" type="button" class="primary">Runde übernehmen</button>
+      <button id="btnDraftNo" type="button">Verwerfen</button>
+      <button id="btnDraftAll" type="button">↻ Alle neu</button>
+      <button id="btnDraftUndo" type="button">↶ Letzter Strich</button>
+      <label class="check">Veränderung <input id="draftAmount" type="range" min="10" max="100" step="5"></label>
+      <div id="draftInfo" class="progress" role="status"></div>
+    </div>
+    <div id="draftSheet" class="sheet"></div>
+  </div>
+
+  <div id="ownSheet">
   <h2>Selbst schreiben</h2>
   <p class="hint">Schreib mit dem Apple Pencil in die Kästchen, der Finger scrollt. Alles wird von selbst gespeichert. Du musst nicht alles ausfüllen: Was fehlt, ergänzt die App passend zu deiner Schrift. Mit einer zweiten und dritten Runde sieht kein Buchstabe aus wie der andere.</p>
 
@@ -45,6 +60,11 @@
     <div id="progress" class="progress"></div>
   </div>
   <div id="learned" class="learned"></div>
+  <div class="row">
+    <button id="btnDraft" type="button" class="primary">Neue Runde vorschlagen</button>
+    <button id="btnDropRound" type="button" hidden>Vorgeschlagene Runde löschen</button>
+  </div>
+  <p class="muted">Die App verändert deine Buchstaben und Wörter ein wenig und macht daraus eine weitere Runde. Du prüfst und änderst sie, bevor sie dazukommt.</p>
 
   <div id="sheet" class="sheet"></div>
 
@@ -52,6 +72,7 @@
     <input id="newWord" type="text" placeholder="Eigenes Wort, z. B. dein Name" autocomplete="off">
     <button id="btnAddWord" type="button">Wort hinzufügen</button>
     <button id="btnTextWords" type="button">Wörter aus meinem Text</button>
+  </div>
   </div>
 
   <details class="panel">
@@ -154,6 +175,7 @@
 <script src="join.js"></script>
 <script src="style.js"></script>
 <script src="sheet.js"></script>
+<script src="vary.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -55,7 +55,8 @@ button:active, .filebtn:active { opacity: .7; }
 .cell > div { display: flex; justify-content: space-between; align-items: center; height: 28px; padding-left: 8px; }
 .cell b { font-size: 15px; }
 .cell button { visibility: hidden; border: 0; background: none; min-height: 0; padding: 0 10px; line-height: 28px; color: var(--danger); }
-.cell.filled button, .cell.custom button { visibility: visible; }
+.cell .reroll { margin-left: auto; color: var(--accent); }
+.cell .reroll, .cell.filled button, .cell.custom button { visibility: visible; }
 .cell canvas { display: block; touch-action: pan-y; -webkit-touch-callout: none; }
 .sheet.finger canvas { touch-action: none; }
 input[type=text] { font: inherit; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); min-height: 44px; flex: 1 1 200px; }

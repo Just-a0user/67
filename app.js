@@ -16,7 +16,7 @@
   var STORE_S = 'hw67_settings_v1';
 
   var DEFAULTS = {
-    pen: 0.028, color: '#1b2a6b', round: 0, finger: false, words: [],
+    vary: 50, pen: 0.028, color: '#1b2a6b', round: 0, finger: false, words: [],
     size: 90, gnSize: 48, jitter: 50, spacing: 0.05, lineHeight: 0.85, unit: 'letter',
     join: true,
     text: 'Hallo Welt!\nSo sieht meine Handschrift aus. 0123456789'
@@ -62,6 +62,7 @@
         if (strokes.length) {
           var one = { r: v.r, w: Math.max(0.03, num(v.w, 0.3)), strokes: strokes };
           if (v.nb) one.nb = true;                                  // aus einem Notizbuch geholt, nicht im Bogen geschrieben
+          if (v.auto) one.auto = true;                              // von der App vorgeschlagen und vom Nutzer übernommen
           list.push(one);
         }
       });
@@ -148,20 +149,22 @@
   window.addEventListener('pagehide', saveNow);
   document.addEventListener('visibilitychange', function () { if (document.hidden) saveNow(); });
 
+  function sheetSections() {
+    function pick(re) { return CHARS.filter(function (c) { return re.test(c); }); }
+    return [
+      { title: 'Kleinbuchstaben', items: pick(/[a-zäöüß]/) },
+      { title: 'Großbuchstaben', items: pick(/[A-ZÄÖÜ]/) },
+      { title: 'Zahlen', items: pick(/[0-9]/) },
+      { title: 'Satzzeichen', items: pick(/[^a-zäöüßA-ZÄÖÜ0-9]/) },
+      { title: 'Kombinationen: so, wie du sie sonst auch schreibst', items: LIGATURES },
+      { title: 'Häufige Wörter', items: WORDS },
+      { title: 'Deine eigenen Wörter', items: customWords(), custom: true }
+    ];
+  }
+
   var sheet = HWSheet.create($('sheet'), {
     settings: settings,
-    sections: function () {
-      function pick(re) { return CHARS.filter(function (c) { return re.test(c); }); }
-      return [
-        { title: 'Kleinbuchstaben', items: pick(/[a-zäöüß]/) },
-        { title: 'Großbuchstaben', items: pick(/[A-ZÄÖÜ]/) },
-        { title: 'Zahlen', items: pick(/[0-9]/) },
-        { title: 'Satzzeichen', items: pick(/[^a-zäöüßA-ZÄÖÜ0-9]/) },
-        { title: 'Kombinationen: so, wie du sie sonst auch schreibst', items: LIGATURES },
-        { title: 'Häufige Wörter', items: WORDS },
-        { title: 'Deine eigenen Wörter', items: customWords(), custom: true }
-      ];
-    },
+    sections: sheetSections,
     get: function (key) { return glyphs[key]; },
     set: function (key, list) {
       var first = !Object.keys(glyphs).length;
@@ -203,9 +206,13 @@
     var extra = Object.keys(glyphs).filter(function (k) { return Array.from(k).length > 1; }).length;
     $('progress').textContent = 'Runde ' + (settings.round + 1) + ': ' + done + ' von ' + CHARS.length + ' Zeichen, ' + extra + ' Kombinationen und Wörter';
     $('learned').textContent = describe();
+    $('btnDraft').disabled = !Object.keys(glyphs).length;
+    $('btnDropRound').hidden = !Object.keys(glyphs).some(function (k) { return glyphs[k].some(suggested); });
   }
+  function suggested(v) { return v.auto && v.r === settings.round; }
 
   function refreshWrite() {
+    closeDraft();
     if (settings.round >= rounds()) settings.round = 0;
     var sel = $('round');
     sel.textContent = '';
@@ -226,6 +233,109 @@
   $('btnAddWord').addEventListener('click', function () { addWords($('newWord').value); $('newWord').value = ''; });
   $('btnTextWords').addEventListener('click', function () { addWords(settings.text); });
 
+  /* ---------- Neue Runde vorschlagen ---------- */
+  var MAX_ROUNDS = 20;
+  var draft = null;        // { r: Runde, items: { Zeichen: { from, seed, list, touched } } }
+
+  // Vorlage sind nur echte Aufnahmen. Sonst entfernt sich jede Runde weiter von der eigenen Schrift.
+  function originals(key) {
+    var real = glyphs[key].filter(function (v) { return !v.auto; });
+    return real.length ? real : glyphs[key];
+  }
+  function propose(key) {
+    var from = originals(key);
+    draft.items[key] = { from: from[Math.floor(Math.random() * from.length)], seed: Math.floor(Math.random() * 1e9) };
+    render(key);
+  }
+  function render(key) {
+    var e = draft.items[key], v = HWVary.vary(e.from.strokes, settings.vary / 100, e.seed);
+    v.r = 0;
+    e.list = [v];
+    e.touched = false;
+  }
+  function draftStatus() {
+    var keys = Object.keys(draft.items), n = keys.filter(function (k) { return draft.items[k].list.length; }).length;
+    var mine = keys.filter(function (k) { return draft.items[k].touched; }).length;
+    $('draftInfo').textContent = n + ' von ' + keys.length + ' werden übernommen' + (mine ? ', ' + mine + ' von dir geändert' : '');
+    $('btnDraftOk').disabled = !n;
+  }
+
+  var draftSheet = HWSheet.create($('draftSheet'), {
+    settings: settings,
+    sections: function () {
+      return sheetSections().map(function (s) { return { title: s.title, items: s.items.filter(function (k) { return draft.items[k]; }) }; });
+    },
+    get: function (key) { return draft.items[key].list; },
+    set: function (key, list) { draft.items[key].list = list; draft.items[key].touched = true; draftStatus(); },
+    reroll: function (key) { propose(key); draftStatus(); },
+    draw: function (ctx, strokes, size) { drawStrokes(ctx, strokes, 0, 0, size, settings.color, settings.pen, 1); }
+  });
+
+  function closeDraft() {
+    draft = null;
+    $('draft').hidden = true;
+    $('ownSheet').hidden = false;
+    $('draftSheet').textContent = '';
+  }
+
+  // Selbst Geändertes bleibt beim Neuwürfeln und am Regler stehen
+  function untouched() { return Object.keys(draft.items).filter(function (k) { return !draft.items[k].touched; }); }
+
+  $('btnDraft').addEventListener('click', function () {
+    var keys = Object.keys(glyphs), r = 0;
+    if (!keys.length) return;
+    while (keys.some(function (k) { return glyphs[k].some(function (v) { return v.r === r; }); })) r++;
+    if (r >= MAX_ROUNDS) { alert('Mehr als ' + MAX_ROUNDS + ' Runden gehen nicht. Lösche zuerst eine vorgeschlagene Runde.'); return; }
+    draft = { r: r, items: Object.create(null) };
+    keys.forEach(propose);
+    $('draftTitle').textContent = 'Vorschlag für Runde ' + (r + 1);
+    $('draftAmount').value = settings.vary;
+    $('ownSheet').hidden = true;
+    $('draft').hidden = false;
+    draftSheet.build();
+    draftStatus();
+    $('draft').scrollIntoView();
+  });
+  $('btnDraftAll').addEventListener('click', function () { var keys = untouched(); keys.forEach(propose); draftSheet.refresh(keys); });
+  $('btnDraftUndo').addEventListener('click', function () { draftSheet.undo(); });
+  $('draftAmount').addEventListener('input', function () {
+    settings.vary = Number(this.value);
+    save(STORE_S, settings);
+    var keys = untouched();
+    keys.forEach(render);
+    draftSheet.refresh(keys);
+  });
+  $('btnDraftNo').addEventListener('click', function () {
+    if (untouched().length < Object.keys(draft.items).length && !confirm('Vorschlag mit deinen Änderungen verwerfen?')) return;
+    closeDraft();
+    $('btnDraft').scrollIntoView({ block: 'center' });
+  });
+  $('btnDraftOk').addEventListener('click', function () {
+    Object.keys(draft.items).forEach(function (k) {
+      var v = draft.items[k].list[0];
+      if (v) glyphs[k] = (glyphs[k] || []).concat({ r: draft.r, w: v.w, strokes: v.strokes, auto: true });
+    });
+    settings.round = draft.r;
+    save(STORE_S, settings);
+    save(STORE_G, glyphs);
+    profileFresh = false;
+    setSetting('style', 'own');
+    refreshWrite();
+    $('btnDraft').scrollIntoView({ block: 'center' });
+  });
+  $('btnDropRound').addEventListener('click', function () {
+    if (!confirm('Die vorgeschlagenen Zeichen aus Runde ' + (settings.round + 1) + ' löschen?')) return;
+    Object.keys(glyphs).forEach(function (k) {
+      glyphs[k] = glyphs[k].filter(function (v) { return !suggested(v); });
+      if (!glyphs[k].length) delete glyphs[k];
+    });
+    settings.round = 0;
+    save(STORE_S, settings);
+    save(STORE_G, glyphs);
+    profileFresh = false;
+    refreshWrite();
+  });
+
   /* ---------- Handschrift aus Notizbüchern holen ---------- */
   var reader = null;
 
@@ -242,7 +352,7 @@
     Object.keys(fresh).forEach(function (k) {
       var own = (glyphs[k] || []).filter(function (v) { return !v.nb; }), used = {};
       own.forEach(function (v) { used[v.r] = true; });
-      fresh[k].slice(0, Math.max(0, 5 - own.length)).forEach(function (v) {
+      fresh[k].slice(0, Math.max(0, 5 - own.filter(function (v) { return !v.auto; }).length)).forEach(function (v) {
         v.r = 0; while (used[v.r]) v.r++;
         used[v.r] = true;
         own.push(v);

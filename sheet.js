@@ -10,7 +10,7 @@
 
   function r4(v) { return Math.round(v * 10000) / 10000; }
 
-  /* api: { sections(), get(key) -> Varianten, set(key, Varianten), changed(), removeWord(key), draw(ctx, strokes, size), settings } */
+  /* api: { sections(), get(key) -> Varianten, set(key, Varianten), changed(), removeWord(key), draw(ctx, strokes, size), settings, reroll(key)? } */
   function create(box, api) {
     var cells = [], history = [], active = null, penDown = false, round = 0;
 
@@ -114,7 +114,15 @@
       del.setAttribute('aria-label', key + ' leeren');
       cv.width = w * dpr; cv.height = h * dpr;
       cv.style.width = w + 'px'; cv.style.height = h + 'px';
-      head.appendChild(name); head.appendChild(del);
+      head.appendChild(name);
+      if (api.reroll) {
+        var dice = document.createElement('button');
+        dice.type = 'button'; dice.className = 'reroll'; dice.textContent = '↻';
+        dice.setAttribute('aria-label', key + ' neu vorschlagen');
+        dice.addEventListener('click', function () { api.reroll(key); refresh(cell); });
+        head.appendChild(dice);
+      }
+      head.appendChild(del);
       el.appendChild(head); el.appendChild(cv);
       var cell = { key: key, el: el, cv: cv, w: w, h: h, dpr: dpr, strokes: [] };
       del.addEventListener('click', function () {
@@ -126,6 +134,12 @@
       });
       bind(cell);
       return cell;
+    }
+
+    function refresh(cell) {
+      history = history.filter(function (c) { return c !== cell; });
+      read(cell);
+      paint(cell);
     }
 
     function build() {
@@ -155,6 +169,7 @@
         round = r; history = [];
         cells.forEach(function (c) { read(c); paint(c); });
       },
+      refresh: function (keys) { cells.forEach(function (c) { if (keys.indexOf(c.key) >= 0) refresh(c); }); },
       undo: function () {
         var cell = history.pop();
         if (!cell) return;
