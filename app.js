@@ -8,16 +8,21 @@
   // Häufige Kombinationen, die man in einem Zug schreibt (freiwillig aufnehmen)
   var LIGATURES = ['ll', 'tt', 'ff', 'ss', 'mm', 'nn', 'ch', 'ck', 'sch', 'st', 'sp', 'qu', 'ei', 'ie', 'au', 'en', 'er', 'el', 'le', 'te', 'in', 'an', 'un', 'nd', 'ng', 'th'];
 
+  // Im Text gibt es noch mehr (symbols.js), diese kann man auch selbst schreiben
+  var SYMBOLS = Array.from('•→←⇒§°√²³π≤≥≠≈±·×∞µαβγδλσωΔΣΩ✓');
+
   // Hilfslinien im Schreibfeld, in Anteilen der Feldhöhe (= 1 em)
-  var ASC = 0.2, XH = 0.45, BASE = 0.7, DESC = 0.9;
+  var BASE = 0.7;
   var SPACE = 0.3;           // Breite eines Leerzeichens in em
+  var INDENT = 0.4;          // Einrückung je Leerzeichen am Zeilenanfang in em
   var EXPORT_EM = 240;       // Pixelhöhe der exportierten PNGs
   var STORE_G = 'hw67_glyphs_v1';
   var STORE_S = 'hw67_settings_v1';
+  var STORE_D = 'hw67_draft_v1';
 
   var DEFAULTS = {
     vary: 50, pen: 0.028, color: '#1b2a6b', round: 0, finger: false, words: [],
-    size: 90, gnSize: 48, jitter: 50, spacing: 0.05, lineHeight: 0.85, unit: 'letter',
+    gnSize: 48, paper: 'blank', dirty: 0, remindAt: 0, jitter: 50, spacing: 0.05, lineHeight: 0.85, unit: 'letter',
     join: true,
     text: 'Hallo Welt!\nSo sieht meine Handschrift aus. 0123456789'
   };
@@ -36,7 +41,10 @@
   var settings = Object.assign({}, DEFAULTS, { style: Object.keys(glyphs).length ? 'own' : 'script' }, load(STORE_S, {}));
   if (!Array.isArray(settings.words)) settings.words = [];
   // Zeichen, die Textprogramme automatisch einsetzen
-  var REPLACE = { '„': '"', '“': '"', '”': '"', '‚': "'", '‘': "'", '’': "'", '–': '-', '—': '-', '…': '...', '\u00a0': ' ', '\t': ' ' };
+  var REPLACE = { '„': '"', '“': '"', '”': '"', '‚': "'", '‘': "'", '’': "'", '–': '-', '—': '-', '…': '...', '\t': '    ',
+    '‐': '-', '‑': '-', '−': '-', '′': "'", '″': '"', '⋅': '·', '∙': '·', 'μ': 'µ', 'ϕ': 'φ', '∑': 'Σ', '∏': 'Π', '∆': 'Δ', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬀ': 'ff',
+    '●': '•', '▪': '•', '■': '•', '‣': '•', '\uf0b7': '•', '\uf0a7': '•', '○': '◦', '□': '☐', '➔': '→', '➜': '→', '➡': '→', '⟶': '→', '\uf0e0': '→',
+    '✔': '✓', '✘': '✗', '✕': '✗', '\u2028': '\n', '\u2029': '\n', '\u00ad': '', '\ufeff': '', '\ufe0e': '', '\ufe0f': '' };
 
   function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
 
@@ -108,7 +116,15 @@
      1. SCHRIFT AUFNEHMEN
      ====================================================== */
   var WORDS = ['und', 'der', 'die', 'das', 'ist', 'ich', 'nicht', 'ein', 'mit', 'auf', 'für', 'von', 'wir', 'sie', 'zu', 'es', 'dass', 'auch'];
-  var profile = null, profileFresh = false;
+  var profile = null, profileFresh = false, glyphVersion = 0;
+
+  // Nach jeder Änderung an der Handschrift. n: wie viele Zeichen seit der letzten Sicherung dazukommen
+  function glyphsChanged(n) {
+    profileFresh = false;
+    glyphVersion++;
+    settings.dirty += n;
+    outdated();
+  }
 
   // Was die App über die eigene Handschrift gelernt hat (null, solange nichts aufgenommen ist)
   function getProfile() {
@@ -149,6 +165,29 @@
   window.addEventListener('pagehide', saveNow);
   document.addEventListener('visibilitychange', function () { if (document.hidden) saveNow(); });
 
+  /* ---------- Kurze Meldung mit "Rückgängig" ---------- */
+  var toastTimer = null, toastAction = null;
+  function hideToast() { clearTimeout(toastTimer); $('toast').hidden = true; toastAction = null; }
+  function toast(text, action) {
+    hideToast();
+    $('toastText').textContent = text;
+    $('btnToast').hidden = !action;
+    toastAction = action || null;
+    $('toast').hidden = false;
+    toastTimer = setTimeout(hideToast, 8000);
+  }
+  $('btnToast').addEventListener('click', function () { var go = toastAction; hideToast(); if (go) go(); });
+
+  // Zeichnet nur, was zu sehen ist, und gibt den Speicher der anderen Flächen frei
+  function lazy(rootEl) {
+    return new IntersectionObserver(function (list) {
+      list.forEach(function (e) {
+        e.target.seen = e.isIntersecting;
+        if (e.isIntersecting) e.target.paint(); else e.target.wipe();
+      });
+    }, { root: rootEl, rootMargin: '400px' });
+  }
+
   function sheetSections() {
     function pick(re) { return CHARS.filter(function (c) { return re.test(c); }); }
     return [
@@ -156,6 +195,7 @@
       { title: 'Großbuchstaben', items: pick(/[A-ZÄÖÜ]/) },
       { title: 'Zahlen', items: pick(/[0-9]/) },
       { title: 'Satzzeichen', items: pick(/[^a-zäöüßA-ZÄÖÜ0-9]/) },
+      { title: 'Symbole für Notizen', items: SYMBOLS },
       { title: 'Kombinationen: so, wie du sie sonst auch schreibst', items: LIGATURES },
       { title: 'Häufige Wörter', items: WORDS },
       { title: 'Deine eigenen Wörter', items: customWords(), custom: true }
@@ -168,12 +208,14 @@
     get: function (key) { return glyphs[key]; },
     set: function (key, list) {
       var first = !Object.keys(glyphs).length;
+      hideToast();
       if (list.length) glyphs[key] = list; else delete glyphs[key];
-      profileFresh = false;
+      glyphsChanged(1);
       if (first && list.length) setSetting('style', 'own');     // wer schreibt, will seine Schrift auch benutzen
       saveSoon();
       sheetStatus();
     },
+    cleared: function (key) { toast('„' + key + '“ gelöscht', undoOwn); },
     removeWord: function (key) {
       settings.words = settings.words.filter(function (w) { return w !== key; });
       save(STORE_S, settings);
@@ -182,8 +224,13 @@
     draw: function (ctx, strokes, size) { drawStrokes(ctx, strokes, 0, 0, size, settings.color, settings.pen, 1); }
   });
 
+  function undoOwn() {
+    var h = sheet.undo();
+    if (h && h.round !== settings.round) toast('„' + h.key + '“ in Runde ' + (h.round + 1) + ' zurückgeholt');
+  }
+
   function customWords() {
-    var known = LIGATURES.concat(WORDS, CHARS), out = settings.words.slice();
+    var known = LIGATURES.concat(WORDS, CHARS, SYMBOLS), out = settings.words.slice();
     Object.keys(glyphs).forEach(function (k) { if (out.indexOf(k) < 0) out.push(k); });
     return out.filter(function (k) { return known.indexOf(k) < 0; });
   }
@@ -206,13 +253,27 @@
     var extra = Object.keys(glyphs).filter(function (k) { return Array.from(k).length > 1; }).length;
     $('progress').textContent = 'Runde ' + (settings.round + 1) + ': ' + done + ' von ' + CHARS.length + ' Zeichen, ' + extra + ' Kombinationen und Wörter';
     $('learned').textContent = describe();
-    $('btnDraft').disabled = !Object.keys(glyphs).length;
+    $('btnDraft').disabled = $('btnReview').disabled = !Object.keys(glyphs).length;
     $('btnDropRound').hidden = !Object.keys(glyphs).some(function (k) { return glyphs[k].some(suggested); });
   }
   function suggested(v) { return v.auto && v.r === settings.round; }
 
+  // Es ist immer nur eines zu sehen: alle Proben, der Vorschlag oder der Schreibbogen
   function refreshWrite() {
-    closeDraft();
+    var y = window.scrollY;
+    $('review').hidden = !reviewing;
+    $('draft').hidden = reviewing || !draft;
+    $('ownSheet').hidden = reviewing || !!draft;
+    remind();
+    if (reviewing) { buildReview(); window.scrollTo(0, y); return; }
+    if (draft) {                                             // Drehen und Tabwechsel lassen den Vorschlag stehen
+      $('draftTitle').textContent = 'Vorschlag für Runde ' + (freeRound() + 1);
+      $('draftAmount').value = settings.vary;
+      draftSheet.build();
+      draftStatus();
+      window.scrollTo(0, y);
+      return;
+    }
     if (settings.round >= rounds()) settings.round = 0;
     var sel = $('round');
     sel.textContent = '';
@@ -221,6 +282,7 @@
     sheet.build();
     sheet.setRound(settings.round);
     sheetStatus();
+    window.scrollTo(0, y);
   }
 
   $('round').addEventListener('change', function () {
@@ -229,26 +291,112 @@
     sheet.setRound(settings.round);
     sheetStatus();
   });
-  $('btnUndo').addEventListener('click', function () { sheet.undo(); });
+  $('btnUndo').addEventListener('click', function () { hideToast(); undoOwn(); });
   $('btnAddWord').addEventListener('click', function () { addWords($('newWord').value); $('newWord').value = ''; });
   $('btnTextWords').addEventListener('click', function () { addWords(settings.text); });
 
+  /* ---------- Alle Proben nebeneinander ---------- */
+  var reviewing = false, reviewEye = null, REVIEW_H = 76;
+
+  function openReview() {
+    hideToast();
+    reviewing = true;
+    refreshWrite();
+    $('review').scrollIntoView();
+  }
+  function reviewStatus() {
+    var n = 0;
+    Object.keys(glyphs).forEach(function (k) { n += glyphs[k].length; });
+    $('reviewInfo').textContent = n + ' Proben, ' + document.querySelectorAll('#reviewList .sample.off').length + ' gestrichen';
+  }
+  function makeSample(key, v) {
+    var b = document.createElement('button'), cv = document.createElement('canvas'), d = Math.min(window.devicePixelRatio || 1, 2);
+    var box = HWStyle.box(v.strokes), w = Math.ceil((box.x1 - box.x0 + 0.16) * REVIEW_H);
+    b.type = 'button'; b.className = 'sample';
+    b.setAttribute('aria-pressed', 'false');
+    b.setAttribute('aria-label', key + ', Runde ' + (v.r + 1) + ' streichen');
+    cv.style.width = w + 'px'; cv.style.height = REVIEW_H + 'px';
+    b.appendChild(cv);
+    b.paint = function () {
+      cv.width = w * d; cv.height = REVIEW_H * d;
+      var ctx = cv.getContext('2d');
+      ctx.scale(d, d);
+      ctx.strokeStyle = '#cfd8f3';
+      ctx.beginPath(); ctx.moveTo(0, BASE * REVIEW_H); ctx.lineTo(w, BASE * REVIEW_H); ctx.stroke();
+      var smooth = v.strokes.map(function (s) { return HWJoin.smooth(s, 0.014); });
+      drawStrokes(ctx, smooth, (0.08 - box.x0) * REVIEW_H, 0, REVIEW_H, settings.color, settings.pen, 1);
+    };
+    b.wipe = function () { cv.width = cv.height = 0; };
+    b.addEventListener('click', function () {
+      var off = b.classList.toggle('off'), list = (glyphs[key] || []).filter(function (e) { return e !== v; });
+      if (!off) { list.push(v); list.sort(function (x, y) { return x.r - y.r; }); }
+      if (list.length) glyphs[key] = list; else delete glyphs[key];
+      b.setAttribute('aria-pressed', String(off));
+      sheet.forget();
+      glyphsChanged(1);
+      saveSoon();
+      reviewStatus();
+    });
+    return b;
+  }
+  function buildReview() {
+    var box = $('reviewList');
+    if (reviewEye) reviewEye.disconnect();
+    reviewEye = lazy(null);
+    box.textContent = '';
+    sheetSections().forEach(function (sec) {
+      var keys = sec.items.filter(function (k) { return glyphs[k]; });
+      if (!keys.length) return;
+      var h = document.createElement('h3');
+      h.textContent = sec.title.split(':')[0];
+      box.appendChild(h);
+      keys.forEach(function (k) {
+        var row = document.createElement('div'), name = document.createElement('b'), list = document.createElement('div');
+        row.className = 'samples';
+        name.textContent = k;
+        glyphs[k].forEach(function (v) { var b = makeSample(k, v); list.appendChild(b); reviewEye.observe(b); });
+        row.appendChild(name); row.appendChild(list);
+        box.appendChild(row);
+      });
+    });
+    reviewStatus();
+  }
+  $('btnReview').addEventListener('click', openReview);
+  $('btnImportCheck').addEventListener('click', openReview);
+  $('btnReviewDone').addEventListener('click', function () {
+    reviewing = false;
+    reviewEye.disconnect();
+    $('reviewList').textContent = '';
+    refreshWrite();
+    window.scrollTo(0, 0);
+  });
+
   /* ---------- Neue Runde vorschlagen ---------- */
   var MAX_ROUNDS = 20;
-  var draft = null;        // { r: Runde, items: { Zeichen: { from, seed, list, touched } } }
+  var draft = null;        // { items: { Zeichen: { from, seed, list, touched } } }
 
   // Vorlage sind nur echte Aufnahmen. Sonst entfernt sich jede Runde weiter von der eigenen Schrift.
   function originals(key) {
     var real = glyphs[key].filter(function (v) { return !v.auto; });
     return real.length ? real : glyphs[key];
   }
+  function original(key) { var from = originals(key); return from[Math.floor(Math.random() * from.length)]; }
+  function freeRound() {
+    var used = {}, r = 0;
+    Object.keys(glyphs).forEach(function (k) { glyphs[k].forEach(function (v) { used[v.r] = true; }); });
+    while (used[r]) r++;
+    return r;
+  }
   function propose(key) {
-    var from = originals(key);
-    draft.items[key] = { from: from[Math.floor(Math.random() * from.length)], seed: Math.floor(Math.random() * 1e9) };
+    if (!glyphs[key]) return;                                // inzwischen aussortiert
+    draft.items[key] = { from: original(key), seed: Math.floor(Math.random() * 1e9) };
     render(key);
   }
   function render(key) {
-    var e = draft.items[key], v = HWVary.vary(e.from.strokes, settings.vary / 100, e.seed);
+    var e = draft.items[key];
+    if (!e.from && glyphs[key]) e.from = original(key);        // nach dem Neuladen fehlt die Vorlage
+    if (!e.from) return;
+    var v = HWVary.vary(e.from.strokes, settings.vary / 100, e.seed);
     v.r = 0;
     e.list = [v];
     e.touched = false;
@@ -266,38 +414,57 @@
       return sheetSections().map(function (s) { return { title: s.title, items: s.items.filter(function (k) { return draft.items[k]; }) }; });
     },
     get: function (key) { return draft.items[key].list; },
-    set: function (key, list) { draft.items[key].list = list; draft.items[key].touched = true; draftStatus(); },
+    set: function (key, list) { draft.items[key].list = list; draft.items[key].touched = true; hideToast(); draftStatus(); },
+    cleared: function (key) { toast('„' + key + '“ gelöscht', function () { draftSheet.undo(); }); },
     reroll: function (key) { propose(key); draftStatus(); },
     draw: function (ctx, strokes, size) { drawStrokes(ctx, strokes, 0, 0, size, settings.color, settings.pen, 1); }
   });
 
   function closeDraft() {
     draft = null;
-    $('draft').hidden = true;
-    $('ownSheet').hidden = false;
+    hideToast();
+    draftSheet.forget();
     $('draftSheet').textContent = '';
+    try { localStorage.removeItem(STORE_D); } catch (e) { /* gesperrt */ }
   }
+
+  // Safari wirft Seiten im Hintergrund weg. Der offene Vorschlag übersteht das.
+  function keepDraft() {
+    if (!draft) return;
+    var out = {};
+    Object.keys(draft.items).forEach(function (k) { var e = draft.items[k]; out[k] = { touched: e.touched, seed: e.seed, list: e.list }; });
+    try { localStorage.setItem(STORE_D, JSON.stringify(out)); } catch (e) { /* kein Platz: dann nur bis zum Neuladen */ }
+  }
+  window.addEventListener('pagehide', keepDraft);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) keepDraft(); });
+  (function () {
+    var old = load(STORE_D, null), items = Object.create(null);
+    if (!old || typeof old !== 'object') return;
+    Object.keys(old).forEach(function (k) {
+      if (!glyphs[k] || !old[k]) return;
+      var one = {};
+      one[k] = old[k].list;
+      items[k] = { from: null, seed: num(old[k].seed, 1), touched: !!old[k].touched, list: sanitizeGlyphs(one)[k] || [] };
+    });
+    if (Object.keys(items).length) draft = { items: items };
+  })();
 
   // Selbst Geändertes bleibt beim Neuwürfeln und am Regler stehen
   function untouched() { return Object.keys(draft.items).filter(function (k) { return !draft.items[k].touched; }); }
 
   $('btnDraft').addEventListener('click', function () {
-    var keys = Object.keys(glyphs), r = 0;
+    var keys = Object.keys(glyphs);
     if (!keys.length) return;
-    while (keys.some(function (k) { return glyphs[k].some(function (v) { return v.r === r; }); })) r++;
-    if (r >= MAX_ROUNDS) { alert('Mehr als ' + MAX_ROUNDS + ' Runden gehen nicht. Lösche zuerst eine vorgeschlagene Runde.'); return; }
-    draft = { r: r, items: Object.create(null) };
+    if (freeRound() >= MAX_ROUNDS) { alert('Mehr als ' + MAX_ROUNDS + ' Runden gehen nicht. Lösche zuerst eine vorgeschlagene Runde.'); return; }
+    hideToast();
+    draft = { items: Object.create(null) };
     keys.forEach(propose);
-    $('draftTitle').textContent = 'Vorschlag für Runde ' + (r + 1);
-    $('draftAmount').value = settings.vary;
-    $('ownSheet').hidden = true;
-    $('draft').hidden = false;
-    draftSheet.build();
-    draftStatus();
+    draftSheet.forget();
+    refreshWrite();
     $('draft').scrollIntoView();
   });
   $('btnDraftAll').addEventListener('click', function () { var keys = untouched(); keys.forEach(propose); draftSheet.refresh(keys); });
-  $('btnDraftUndo').addEventListener('click', function () { draftSheet.undo(); });
+  $('btnDraftUndo').addEventListener('click', function () { hideToast(); draftSheet.undo(); });
   $('draftAmount').addEventListener('input', function () {
     settings.vary = Number(this.value);
     save(STORE_S, settings);
@@ -308,17 +475,25 @@
   $('btnDraftNo').addEventListener('click', function () {
     if (untouched().length < Object.keys(draft.items).length && !confirm('Vorschlag mit deinen Änderungen verwerfen?')) return;
     closeDraft();
+    refreshWrite();
     $('btnDraft').scrollIntoView({ block: 'center' });
   });
   $('btnDraftOk').addEventListener('click', function () {
+    var r = freeRound();                                     // ein Import kann die Runde inzwischen belegt haben
+    if (r >= MAX_ROUNDS) { alert('Mehr als ' + MAX_ROUNDS + ' Runden gehen nicht.'); return; }
+    var n = 0;
     Object.keys(draft.items).forEach(function (k) {
       var v = draft.items[k].list[0];
-      if (v) glyphs[k] = (glyphs[k] || []).concat({ r: draft.r, w: v.w, strokes: v.strokes, auto: true });
+      if (!v) return;
+      n++;
+      glyphs[k] = (glyphs[k] || []).concat({ r: r, w: v.w, strokes: v.strokes, auto: true });
     });
-    settings.round = draft.r;
+    closeDraft();
+    sheet.forget();
+    settings.round = r;
+    glyphsChanged(n);
     save(STORE_S, settings);
     save(STORE_G, glyphs);
-    profileFresh = false;
     setSetting('style', 'own');
     refreshWrite();
     $('btnDraft').scrollIntoView({ block: 'center' });
@@ -330,9 +505,10 @@
       if (!glyphs[k].length) delete glyphs[k];
     });
     settings.round = 0;
+    sheet.forget();
+    glyphsChanged(0);
     save(STORE_S, settings);
     save(STORE_G, glyphs);
-    profileFresh = false;
     refreshWrite();
   });
 
@@ -359,7 +535,8 @@
       });
       glyphs[k] = own;
     });
-    profileFresh = false;
+    sheet.forget();
+    glyphsChanged(Object.keys(fresh).length);
     save(STORE_G, glyphs);
     settings.round = 0;
     setSetting('style', 'own');
@@ -374,19 +551,20 @@
     if (single.length < 5) { importNote('Ich konnte zu wenig sicher lesen (' + d.words + ' Wörter). Nimm Notizbücher mit mehr Fließtext, oder schreib unten in die Kästchen.', true); return; }
     if (d.gap) settings.wordGap = d.gap;                 // so weit setzt du Wörter auseinander
     mergeImport(d.glyphs);
+    var samples = keys.reduce(function (n, k) { return n + d.glyphs[k].length; }, 0);
     var gaps = CHARS.filter(function (c) { return /[a-zäöüßA-ZÄÖÜ0-9]/.test(c) && !ownVariants(c); }), rest = gaps.length - 16;
     if (rest > 3) gaps = gaps.slice(0, 16).concat('und ' + rest + ' weitere');
     importNote('Fertig: ' + d.words + ' Wörter auf ' + d.sum.pages + (d.sum.pages === 1 ? ' Seite' : ' Seiten') + ' gelesen, daraus ' + single.length + ' Zeichen und ' + (keys.length - single.length) +
       ' Kombinationen und Wörter übernommen. ' + (gaps.length ? 'Nicht gefunden: ' + gaps.join(' ') + '. Die ergänzt die App passend, oder du schreibst sie unten selbst. ' : '') +
-      'Schau unten kurz drüber: Ist etwas falsch, tippe auf × und schreib es neu.' + (errors ? ' Übersprungen: ' + errors + '.' : ''));
-    $('btnImportUse').hidden = false;
+      'Insgesamt sind es ' + samples + ' Proben, und jede kann im Text vorkommen. Sieh sie mit „Alle Proben prüfen“ kurz durch und streiche, was falsch gelesen ist.' + (errors ? ' Übersprungen: ' + errors + '.' : ''));
+    $('btnImportUse').hidden = $('btnImportCheck').hidden = false;
   }
 
   $('fileNotebooks').addEventListener('change', function () {
     var files = Array.from(this.files);
     this.value = '';
     if (!files.length || reader) return;
-    $('btnImportUse').hidden = true;
+    $('btnImportUse').hidden = $('btnImportCheck').hidden = true;
     importBusy(true);
     importNote('Wird vorbereitet …');
     reader = new Worker('import-worker.js');
@@ -412,9 +590,25 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   }
 
-  $('btnBackup').addEventListener('click', function () {
-    download(new Blob([JSON.stringify({ version: 1, glyphs: glyphs })], { type: 'application/json' }), 'meine-handschrift.json');
+  function backup() {
+    var all = { version: 2, glyphs: glyphs, words: settings.words, wordGap: settings.wordGap };
+    download(new Blob([JSON.stringify(all)], { type: 'application/json' }), 'meine-handschrift.json');
+    settings.dirty = 0;
+    settings.remindAt = 0;
+    save(STORE_S, settings);
+    remind();
+  }
+  $('btnBackup').addEventListener('click', backup);
+
+  // Erinnert, wenn seit der letzten Sicherung einiges dazugekommen ist
+  function remind() { $('remind').hidden = settings.dirty < 30 || Date.now() < settings.remindAt || !Object.keys(glyphs).length; }
+  $('btnRemindSave').addEventListener('click', backup);
+  $('btnRemindLater').addEventListener('click', function () {
+    settings.remindAt = Date.now() + 3 * 86400000;
+    save(STORE_S, settings);
+    remind();
   });
+
   $('fileRestore').addEventListener('change', function (e) {
     var f = e.target.files && e.target.files[0];
     e.target.value = '';
@@ -426,9 +620,14 @@
         var g = sanitizeGlyphs(data && data.glyphs);
         var count = Object.keys(g).length;
         if (!count) { alert('In der Datei wurde keine Handschrift gefunden.'); return; }
-        if (!confirm(count + ' Zeichen laden? Die aktuelle Handschrift wird ersetzt.')) return;
+        if (!confirm(count + ' Zeichen laden? Die aktuelle Handschrift wird ersetzt' + (draft ? ', der offene Vorschlag verworfen.' : '.'))) return;
         glyphs = g;
-        profileFresh = false;
+        if (data.wordGap > 0 && data.wordGap < 3) settings.wordGap = data.wordGap;
+        if (Array.isArray(data.words)) settings.words = data.words.filter(function (w) { return typeof w === 'string' && /^\S{1,24}$/.test(w); }).slice(0, 60);
+        closeDraft();
+        sheet.forget();
+        glyphsChanged(0);
+        settings.dirty = 0;
         setSetting('style', 'own');
         save(STORE_G, glyphs);
         refreshWrite();
@@ -439,7 +638,11 @@
   $('btnWipe').addEventListener('click', function () {
     if (!confirm('Wirklich die komplette Handschrift löschen?')) return;
     glyphs = Object.create(null);
-    profileFresh = false;
+    delete settings.wordGap;
+    closeDraft();
+    sheet.forget();
+    glyphsChanged(0);
+    settings.dirty = 0;
     save(STORE_G, glyphs);
     setSetting('style', 'script');
     refreshWrite();
@@ -449,7 +652,6 @@
      2. TEXT & EXPORT
      ====================================================== */
   var seed = 1;
-  var lastLayout = null;
   var parts = [];      // [{ name, blob, url }]
 
   function mulberry32(a) {
@@ -537,7 +739,7 @@
     var me = ownProfile();
     var vs = me ? ownVariants(ch) : null;
     if (!vs || !vs.length) return makeBuiltin(ch, rnd, o, hand);
-    var idx = Math.floor(rnd() * vs.length);
+    var idx = hand.turn !== undefined ? hand.turn % vs.length : Math.floor(rnd() * vs.length);   // ganze Wörter reihum
     if (vs.length > 1 && idx === last[ch]) idx = (idx + 1 + Math.floor(rnd() * (vs.length - 1))) % vs.length;
     last[ch] = idx;
     var v = vs[idx];
@@ -579,108 +781,186 @@
     return Array.from(text.normalize('NFC').replace(/\r/g, '')).map(function (c) { return REPLACE[c] || c; }).join('');
   }
 
-  function layout(text, o, maxW) {
-    var rnd = mulberry32(seed);
-    var last = {};
-    var missing = {}, filled = {};
-    var combos = ownProfile() ? Object.keys(glyphs).filter(function (k) { return Array.from(k).length > 1; }) : [];
-    var lines = [];
-    var line = [];
-    var x = 0;
-    var letters = [];
-    var words = [];
-    var tilt = 0, sink = 0;
+  // Jedes Wort hat seinen eigenen Zufall. So bleibt der Rest stehen, wenn man irgendwo etwas ändert,
+  // und schon geschriebene Wörter müssen nicht neu berechnet werden.
+  var wordCache = { key: '', words: new Map() };
+  function wordSeed(tok, turn) {
+    var h = seed ^ Math.imul(turn + 1, 0x9E3779B1);
+    for (var i = 0; i < tok.length; i++) h = Math.imul(h ^ tok.charCodeAt(i), 0x01000193);
+    return h | 0;
+  }
 
-    var me = ownProfile(), space = me && settings.wordGap ? Math.max(0.1, settings.wordGap - ownSpacing({ spacing: DEFAULTS.spacing }, me)) : SPACE;
-
-    // Jede Zeile läuft minimal schief, wie auf unliniertem Papier
-    function startLine() {
-      x = 0;
-      tilt = (rnd() - 0.5) * 0.008 * o.jitter;
-      sink = (rnd() - 0.5) * 0.03 * o.jitter;
+  function writeWord(tok, turn, o, combos) {
+    var rnd = mulberry32(wordSeed(tok, turn)), last = {}, missing = [], filled = [], insts = [], me = ownProfile();
+    var hand = {
+      slant: (rnd() - 0.5) * 0.08 * o.jitter,
+      scale: 1 + (rnd() - 0.5) * 0.08 * o.jitter,
+      chain: 6 + Math.floor(rnd() * 9)              // nach so vielen Buchstaben setzt der Stift ab
+    };
+    var toks = HWJoin.tokenize(tok, function () { return true; }, combos);
+    if (toks.length === 1) hand.turn = turn;
+    toks.forEach(function (ch) {
+      var inst = makeInstance(ch, rnd, o, last, hand);
+      if (inst) insts.push(inst); else missing.push(ch);
+      if (inst && me && !ownVariants(ch)) filled.push(ch);
+    });
+    if (me) {                                       // Ziffern und Satzzeichen brauchen Luft, auch in Schreibschrift
+      var tight = Math.max(0, DEFAULTS.spacing - ownSpacing({ spacing: DEFAULTS.spacing }, me));
+      insts.forEach(function (a, i) {
+        var b = insts[i + 1];
+        if (b && !(/[A-Za-zÀ-ÿ]$/.test(a.ch) && /^[A-Za-zÀ-ÿ]/.test(b.ch))) a.adv += tight;
+      });
     }
-    function newLine() { lines.push(line); line = []; startLine(); }
-    startLine();
+    if (settings.join) insts = HWJoin.joinWord(insts);
+    insts.forEach(function (i) { finish(i, rnd, o); });
+    return { insts: insts, w: insts.reduce(function (s, i) { return s + i.adv; }, 0), gap: (rnd() - 0.5) * 0.04 * o.jitter, missing: missing, filled: filled };
+  }
 
-    text = cleanText(text);
-    text.split('\n').forEach(function (para, pi) {
-      if (pi > 0) newLine();
-      para.split(/( +)/).forEach(function (tok) {
+  function layout(text, o, maxW) {
+    var key = [seed, settings.style, settings.join, o.jitter, o.spacing, glyphVersion].join('|');
+    var old = wordCache.key === key ? wordCache.words : new Map(), used = new Map(), turns = new Map();
+    var missing = {}, filled = {}, lines = [], letters = [], words = [], line, x, empty, hang;
+    var me = ownProfile(), combos = me ? Object.keys(glyphs).filter(function (k) { return Array.from(k).length > 1; }) : [];
+    var space = me && settings.wordGap ? Math.max(0.1, settings.wordGap - ownSpacing({ spacing: DEFAULTS.spacing }, me)) : SPACE;
+
+    function word(tok) {
+      var turn = turns.get(tok) || 0, id = turn + ' ' + tok;
+      turns.set(tok, turn + 1);
+      var w = old.get(id) || writeWord(tok, turn, o, combos);
+      used.set(id, w);
+      return w;
+    }
+    function newLine(at) { line = []; lines.push(line); x = at; empty = true; }
+
+    cleanText(text).split('\n').forEach(function (para) {
+      // Einrückung, danach vielleicht ein Aufzählungszeichen: Folgezeilen beginnen unter dem Text
+      var m = /^( *)((?:[-•◦*→⇒✓✗☐☑☒]|\d{1,3}[.)]|[A-Za-z]\)) +(?=\S))?/.exec(para);
+      hang = Math.min(m[1].length * INDENT, maxW * 0.4);
+      newLine(hang);
+      var gap = 0;
+      para.trim().split(/( +)/).forEach(function (tok, i) {
         if (!tok) return;
-        if (/^ +$/.test(tok)) {
-          for (var i = 0; i < tok.length; i++) {
-            if (x > 0) x += space + (rnd() - 0.5) * 0.04 * o.jitter;
-          }
-          return;
-        }
-        var insts = [];
-        var hand = {
-          slant: (rnd() - 0.5) * 0.08 * o.jitter,
-          scale: 1 + (rnd() - 0.5) * 0.08 * o.jitter,
-          chain: 6 + Math.floor(rnd() * 9)          // nach so vielen Buchstaben setzt der Stift ab
-        };
-        HWJoin.tokenize(tok, function () { return true; }, combos).forEach(function (ch) {
-          var inst = makeInstance(ch, rnd, o, last, hand);
-          if (inst) insts.push(inst); else missing[ch] = true;
-          if (inst && ownProfile() && !ownVariants(ch)) filled[ch] = true;
-        });
-        if (!insts.length) return;
-        if (ownProfile()) {                             // Ziffern und Satzzeichen brauchen Luft, auch in Schreibschrift
-          var tight = Math.max(0, DEFAULTS.spacing - ownSpacing({ spacing: DEFAULTS.spacing }, ownProfile()));
-          insts.forEach(function (a, i) {
-            var b = insts[i + 1];
-            if (b && !(/[A-Za-zÀ-ÿ]$/.test(a.ch) && /^[A-Za-zÀ-ÿ]/.test(b.ch))) a.adv += tight;
-          });
-        }
-        if (settings.join) insts = HWJoin.joinWord(insts);
-        insts.forEach(function (i) { finish(i, rnd, o); });
-        var wW = insts.reduce(function (s, i) { return s + i.adv; }, 0);
-        if (x > 0 && x + wW > maxW) newLine();
+        if (tok[0] === ' ') { gap = tok.length; return; }
+        var w = word(tok);
+        w.missing.forEach(function (c) { missing[c] = true; });
+        w.filled.forEach(function (c) { filled[c] = true; });
+        if (!w.insts.length) return;
+        var before = empty ? 0 : gap * space + w.gap;
+        if (!empty && x + before + w.w > maxW) newLine(hang); else x += before;
         var wx = 0, items = [];
-        insts.forEach(function (inst) {
-          if (x > 0 && x + inst.w > maxW) newLine();
-          var drift = sink + tilt * x;
-          inst.strokes.forEach(function (s) { s.forEach(function (p) { p[1] += drift; }); });
+        w.insts.forEach(function (inst) {
+          if (!empty && x + inst.w > maxW) newLine(hang);
           line.push({ inst: inst, x: x });
+          empty = false;
           letters.push(inst);
           items.push({ inst: inst, x: wx });
           x += inst.adv;
           wx += inst.adv;
         });
         words.push(items);
+        if (i === 0 && m[2]) hang = Math.min(x + space, maxW * 0.5);
       });
     });
-    lines.push(line);
+    wordCache = { key: key, words: used };
     return { lines: lines, letters: letters, words: words, missing: Object.keys(missing), filled: Object.keys(filled) };
   }
 
-  function renderPreview() {
-    var cv = $('preview');
-    var wrap = $('previewWrap');
-    var cssW = Math.max(220, wrap.clientWidth || 600);
-    var size = settings.size;
-    var margin = Math.round(size * 0.25);
-    var o = currentOpts();
-    var L = layout(settings.text, o, (cssW - 2 * margin) / size);
-    lastLayout = L;
+  /* ---------- Seiten: Vorschau und Export benutzen dieselben ---------- */
+  function rgb(hex) {
+    return [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16) / 255; }).concat([1]);
+  }
 
-    var lh = settings.lineHeight;
-    var cssH = Math.ceil(margin * 2 + (L.lines.length - 1) * lh * size + size);
-    var d = window.devicePixelRatio || 1;
-    while (cssW * d * cssH * d > 1.6e7 && d > 1) d -= 0.5;
-    cv.width = Math.round(cssW * d);
-    cv.height = Math.round(cssH * d);
-    cv.style.width = cssW + 'px';
-    cv.style.height = cssH + 'px';
-    var ctx = cv.getContext('2d');
-    ctx.setTransform(d, 0, 0, d, 0, 0);
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, cssW, cssH);
-    L.lines.forEach(function (ln, i) {
-      var oy = margin + i * lh * size;
-      ln.forEach(function (it) {
-        drawStrokes(ctx, it.inst.strokes, margin + it.x * size, oy, size, o.color, o.pen, it.inst.lw);
+  // Ein Stift hat eine feste Dicke; nur aufgesetzte Punkte sind etwas kräftiger
+  function inkWidth(inst, s, o, size) {
+    if (inst.builtin) return o.pen * size * (s.length < 6 ? 1.4 : 1);
+    var p = s.map(function (q) { return q[2]; }).sort(function (x, y) { return x - y; });
+    return o.pen * size * inst.lw * pf(p[p.length >> 1]);
+  }
+
+  // Ergebnis: Anzahl der Seiten und je Seite die Stiftstriche in Schreibreihenfolge
+  function compose() {
+    var P = globalThis.GN_PAGE, o = currentOpts(), size = settings.gnSize, paper = settings.paper, now = seed;
+    var pitch = globalThis.GN_PAPER.pitch[paper];
+    var L = layout(settings.text, o, (P.right - P.left) / size), color = rgb(o.color);
+    var step = settings.lineHeight * size, top = P.top, room = P.bottom - P.top - size;
+    if (pitch) {                                    // Grundlinie auf die Linien des Papiers legen
+      step = Math.max(1, Math.ceil(step / pitch - 0.25)) * pitch;
+      var first = Math.ceil((P.top + 0.5 * size) / pitch) * pitch;
+      top = first - BASE * size;
+      room = P.bottom - first - 0.2 * size;
+    }
+    var perPage = Math.max(1, Math.floor(room / step) + 1), count = L.lines.length;
+    while (count > 1 && !L.lines[count - 1].length) count--;
+
+    function strokes(n) {
+      var out = [];
+      L.lines.slice(n * perPage, Math.min(count, (n + 1) * perPage)).forEach(function (ln, k) {
+        // Jede Zeile läuft minimal schief, auf Linien weniger
+        var rnd = mulberry32(now + 7919 * (n * perPage + k + 1)), j = o.jitter * (pitch ? 0.3 : 1);
+        var tilt = (rnd() - 0.5) * 0.008 * j, sink = (rnd() - 0.5) * 0.03 * j, oy = top + k * step;
+        ln.forEach(function (it) {
+          var ox = P.left + it.x * size, dy = oy + (sink + tilt * it.x) * size;
+          it.inst.strokes.forEach(function (s) {
+            out.push({
+              pts: s.map(function (p) { return [ox + p[0] * size, dy + p[1] * size]; }),
+              width: inkWidth(it.inst, s, o, size), color: color
+            });
+          });
+        });
       });
+      return out;
+    }
+    return { layout: L, pages: Math.ceil(count / perPage), strokes: strokes, color: o.color, paper: paper };
+  }
+
+  function drawPage(cv, width, doc, strokes, minWidth) {
+    var P = globalThis.GN_PAGE, k = width / P.w;
+    cv.width = width;
+    cv.height = Math.round(width * P.h / P.w);
+    var ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.scale(k, k);
+    ctx.strokeStyle = globalThis.GN_PAPER.color;
+    ctx.lineWidth = Math.max(1.1, 0.8 / k);
+    ctx.beginPath();
+    globalThis.GN_PAPER.lines(doc.paper).forEach(function (l) { ctx.moveTo(l[0], l[1]); ctx.lineTo(l[2], l[3]); });
+    ctx.stroke();
+    ctx.strokeStyle = doc.color;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    strokes.forEach(function (s) {
+      ctx.lineWidth = Math.max(s.width, minWidth);
+      ctx.beginPath();
+      ctx.moveTo(s.pts[0][0], s.pts[0][1]);
+      if (s.pts.length === 1) ctx.lineTo(s.pts[0][0] + 0.01, s.pts[0][1]);
+      for (var i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i][0], s.pts[i][1]);
+      ctx.stroke();
+    });
+  }
+
+  var shown = null, pageEye = lazy($('pages'));
+
+  function makePage(n) {
+    var fig = document.createElement('figure'), cv = document.createElement('canvas'), cap = document.createElement('figcaption');
+    fig.appendChild(cv); fig.appendChild(cap);
+    fig.caption = cap;
+    fig.paint = function () {
+      var w = Math.round(cv.clientWidth * Math.min(window.devicePixelRatio || 1, 2));
+      if (w && n < shown.pages) drawPage(cv, w, shown, shown.strokes(n), 0.5);
+    };
+    fig.wipe = function () { cv.width = cv.height = 0; };
+    return fig;
+  }
+
+  function renderPreview() {
+    var box = $('pages'), L;
+    shown = compose();
+    L = shown.layout;
+    while (box.children.length > shown.pages) { pageEye.unobserve(box.lastChild); box.lastChild.remove(); }
+    while (box.children.length < shown.pages) { var p = makePage(box.children.length); box.appendChild(p); pageEye.observe(p); }
+    Array.from(box.children).forEach(function (p, i) {
+      p.caption.textContent = 'Seite ' + (i + 1) + ' von ' + shown.pages;
+      if (p.seen) p.paint();
     });
 
     var warn = $('missing');
@@ -703,6 +983,21 @@
     previewTimer = setTimeout(function () {
       if (!$('viewText').hidden) renderPreview();
     }, 120);
+  }
+
+  // Text, Aussehen oder Handschrift haben sich geändert: fertige Dateien passen nicht mehr und dürfen nicht geteilt werden
+  var edition = 0;
+  function outdated() {
+    edition++;
+    if (gnFile) {
+      gnFile = null;
+      $('gnActions').hidden = true;
+      $('gnStatus').textContent = 'Seitdem hat sich etwas geändert. Tippe noch einmal auf „Notizbuch schreiben“.';
+    }
+    if (parts.length) {
+      clearParts();
+      $('partsStatus').textContent = 'Seitdem hat sich etwas geändert. Erzeuge die Einzelteile neu.';
+    }
   }
 
   /* ---------- Export ---------- */
@@ -745,13 +1040,12 @@
   }
 
   async function buildParts() {
-    if (!lastLayout) renderPreview();
     clearParts();
-    var o = currentOpts();
+    var o = currentOpts(), made = edition, L = compose().layout;
     var unit = settings.unit;
     var units = unit === 'word'
-      ? lastLayout.words
-      : lastLayout.letters.map(function (inst) { return [{ inst: inst, x: 0 }]; });
+      ? L.words
+      : L.letters.map(function (inst) { return [{ inst: inst, x: 0 }]; });
     if (!units.length) { $('partsStatus').textContent = 'Nichts zu exportieren. Nimm zuerst Zeichen auf oder gib Text ein.'; return; }
 
     var btn = $('btnParts');
@@ -760,6 +1054,12 @@
     for (var i = 0; i < units.length; i++) {
       $('partsStatus').textContent = 'Erzeuge ' + (i + 1) + ' von ' + units.length + ' …';
       var blob = await renderUnit(units[i], o);
+      if (made !== edition) {                       // währenddessen geändert
+        clearParts();
+        btn.disabled = false;
+        $('partsStatus').textContent = 'Seitdem hat sich etwas geändert. Erzeuge die Einzelteile neu.';
+        return;
+      }
       var name = String(i + 1).padStart(3, '0') + '_' + partLabel(unit, units[i]) + '.png';
       var url = URL.createObjectURL(blob);
       parts.push({ name: name, blob: blob, url: url });
@@ -804,54 +1104,9 @@
   /* ---------- .goodnotes mit echter Tinte ---------- */
   var gnFile = null;   // zuletzt erzeugte Datei { blob, name }
 
-  function rgb(hex) {
-    return [1, 3, 5].map(function (i) { return parseInt(hex.slice(i, i + 2), 16) / 255; }).concat([1]);
-  }
-
-  // Ein Stift hat eine feste Dicke; nur aufgesetzte Punkte sind etwas kräftiger
-  function inkWidth(inst, s, o, size) {
-    if (inst.builtin) return o.pen * size * (s.length < 6 ? 1.4 : 1);
-    var p = s.map(function (q) { return q[2]; }).sort(function (x, y) { return x - y; });
-    return o.pen * size * inst.lw * pf(p[p.length >> 1]);
-  }
-
-  // Verteilt die Zeilen auf Seiten und liefert je Seite die Stiftstriche in Schreibreihenfolge
-  function inkPages(L, o, size) {
-    var P = globalThis.GN_PAGE, lh = settings.lineHeight * size, color = rgb(o.color);
-    var perPage = Math.max(1, Math.floor((P.bottom - P.top - size) / lh) + 1);
-    var pages = [];
-    L.lines.forEach(function (ln, i) {
-      var n = Math.floor(i / perPage), oy = P.top + (i % perPage) * lh;
-      while (pages.length <= n) pages.push([]);
-      ln.forEach(function (it) {
-        var ox = P.left + it.x * size;
-        it.inst.strokes.forEach(function (s) {
-          pages[n].push({
-            pts: s.map(function (p) { return [ox + p[0] * size, oy + p[1] * size]; }),
-            width: inkWidth(it.inst, s, o, size), color: color
-          });
-        });
-      });
-    });
-    while (pages.length > 1 && !pages[pages.length - 1].length) pages.pop();
-    return pages;
-  }
-
-  async function pageThumbnail(strokes, color) {
-    var P = globalThis.GN_PAGE, cv = document.createElement('canvas');
-    cv.width = 386; cv.height = Math.round(386 * P.h / P.w);
-    var ctx = cv.getContext('2d'), k = cv.width / P.w;
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, cv.width, cv.height);
-    ctx.scale(k, k);
-    ctx.strokeStyle = color;
-    ctx.lineCap = ctx.lineJoin = 'round';
-    strokes.forEach(function (s) {
-      ctx.lineWidth = Math.max(s.width, 1.5);
-      ctx.beginPath();
-      s.pts.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
-      ctx.stroke();
-    });
+  async function pageThumbnail(doc, strokes) {
+    var cv = document.createElement('canvas');
+    drawPage(cv, 386, doc, strokes, 1.5);
     var blob = await new Promise(function (res) { cv.toBlob(res, 'image/jpeg', 0.85); });
     return new Uint8Array(await blob.arrayBuffer());
   }
@@ -862,12 +1117,13 @@
     gnFile = null;
     btn.disabled = true;
     try {
-      var o = currentOpts(), P = globalThis.GN_PAGE, size = settings.gnSize;
-      var pages = inkPages(layout(settings.text, o, (P.right - P.left) / size), o, size);
+      var made = edition, doc = compose(), pages = [];
+      for (var n = 0; n < doc.pages; n++) pages.push(doc.strokes(n));
       var count = pages.reduce(function (n, p) { return n + p.length; }, 0);
       if (!count) { status.textContent = 'Nichts zu schreiben. Gib zuerst Text ein.'; return; }
       var title = settings.text.trim().split(/\s+/).slice(0, 5).join(' ').slice(0, 40) || 'Handschrift';
-      var data = buildGoodnotes(title, pages, await pageThumbnail(pages[0], o.color));
+      var data = buildGoodnotes(title, pages, await pageThumbnail(doc, pages[0]), doc.paper);
+      if (made !== edition) { status.textContent = 'Seitdem hat sich etwas geändert. Tippe noch einmal auf „Notizbuch schreiben“.'; return; }
       gnFile = { blob: new Blob([data], { type: 'application/octet-stream' }), name: 'handschrift.goodnotes' };
       status.textContent = 'Fertig: ' + count + ' Stiftstriche auf ' + pages.length + (pages.length === 1 ? ' Seite.' : ' Seiten.');
       $('gnActions').hidden = false;
@@ -893,14 +1149,13 @@
   $('btnParts').addEventListener('click', buildParts);
   $('btnZip').addEventListener('click', downloadZip);
   $('btnShare').addEventListener('click', shareParts);
-  $('btnReroll').addEventListener('click', function () { seed = (Math.random() * 1e9) | 0; renderPreview(); });
+  $('btnReroll').addEventListener('click', function () { seed = (Math.random() * 1e9) | 0; outdated(); renderPreview(); });
 
   /* ---------- Einstellungen binden ---------- */
   function fmt(k, v) {
     if (k === 'pen') return (Math.round(v * 1000) / 1000).toString();
     if (k === 'jitter') return v + ' %';
-    if (k === 'size') return v + ' px';
-    if (k === 'gnSize') return v + ' pt';
+    if (k === 'gnSize') return String(v);
     return (Math.round(v * 100) / 100).toString();
   }
 
@@ -916,6 +1171,7 @@
     settings[k] = v;
     save(STORE_S, settings);
     showSetting(k);
+    if (k === 'style') outdated();
   }
 
   document.querySelectorAll('[data-set]').forEach(function (el) {
@@ -928,7 +1184,9 @@
       var out = document.querySelector('[data-val="' + k + '"]');
       if (out) out.textContent = fmt(k, v);
       if (k === 'finger') $('sheet').classList.toggle('finger', v);
-      schedulePreview();
+      if (k === 'finger') return;
+      outdated();
+      if (k !== 'unit') schedulePreview();
     });
   });
 
@@ -940,6 +1198,9 @@
     $('viewText').hidden = w;
     $('tabWrite').classList.toggle('active', w);
     $('tabText').classList.toggle('active', !w);
+    document.body.classList.toggle('texting', !w);
+    hideToast();
+    remind();
     sheetWidth = window.innerWidth;
     if (w) refreshWrite(); else renderPreview();
   }
@@ -956,5 +1217,7 @@
   });
 
   /* ---------- Start ---------- */
+  // Wer schon vor der Erinnerung eine Handschrift hatte, hat sie vielleicht nie gesichert
+  if (!('dirty' in load(STORE_S, {}))) settings.dirty = Object.keys(glyphs).length;
   showTab('text');
 })();

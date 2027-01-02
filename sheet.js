@@ -10,7 +10,7 @@
 
   function r4(v) { return Math.round(v * 10000) / 10000; }
 
-  /* api: { sections(), get(key) -> Varianten, set(key, Varianten), changed(), removeWord(key), draw(ctx, strokes, size), settings, reroll(key)? } */
+  /* api: { sections(), get(key) -> Varianten, set(key, Varianten), removeWord(key), draw(ctx, strokes, size), settings, reroll(key)?, cleared(key)? } */
   function create(box, api) {
     var cells = [], history = [], active = null, penDown = false, round = 0;
 
@@ -18,6 +18,12 @@
     function widthEm(key) {
       var n = Array.from(key).length;
       return n === 1 ? (/[A-ZÄÖÜmw@%&]/.test(key) ? 1 : 0.8) : Math.min(0.55 + 0.38 * n, (box.clientWidth - 4) / cellHeight());
+    }
+
+    // Merkt sich die Fassungen eines Zeichens vor der Änderung. Gilt auch nach Drehen und Rundenwechsel.
+    function remember(key) {
+      history.push({ key: key, round: round, list: (api.get(key) || []).slice() });
+      if (history.length > 200) history.shift();
     }
 
     function paint(cell) {
@@ -72,6 +78,7 @@
         e.preventDefault();
         try { cv.setPointerCapture(e.pointerId); } catch (err) { /* nicht überall möglich */ }
         active = { id: e.pointerId, cell: cell, stroke: [] };
+        remember(cell.key);
         cell.strokes.push(active.stroke);
         add(e);
         paint(cell);
@@ -86,7 +93,6 @@
       function end(e) {
         if (!active || active.id !== e.pointerId) return;
         active = null; penDown = false;
-        history.push(cell);
         paint(cell);
         store(cell);
       }
@@ -119,7 +125,7 @@
         var dice = document.createElement('button');
         dice.type = 'button'; dice.className = 'reroll'; dice.textContent = '↻';
         dice.setAttribute('aria-label', key + ' neu vorschlagen');
-        dice.addEventListener('click', function () { api.reroll(key); refresh(cell); });
+        dice.addEventListener('click', function () { remember(key); api.reroll(key); refresh(cell); });
         head.appendChild(dice);
       }
       head.appendChild(del);
@@ -127,17 +133,17 @@
       var cell = { key: key, el: el, cv: cv, w: w, h: h, dpr: dpr, strokes: [] };
       del.addEventListener('click', function () {
         if (!cell.strokes.length) { if (custom) api.removeWord(key); return; }
+        remember(key);
         cell.strokes = [];
-        history = history.filter(function (c) { return c !== cell; });
         paint(cell);
         store(cell);
+        if (api.cleared) api.cleared(key);
       });
       bind(cell);
       return cell;
     }
 
     function refresh(cell) {
-      history = history.filter(function (c) { return c !== cell; });
       read(cell);
       paint(cell);
     }
@@ -145,7 +151,7 @@
     function build() {
       box.textContent = '';
       box.classList.toggle('finger', !!api.settings.finger);
-      cells = []; history = []; active = null; penDown = false;
+      cells = []; active = null; penDown = false;
       api.sections().forEach(function (sec) {
         if (!sec.items.length) return;
         var h = document.createElement('h3'), grid = document.createElement('div');
@@ -166,17 +172,18 @@
       build: build,
       repaint: function () { cells.forEach(paint); },
       setRound: function (r) {
-        round = r; history = [];
+        round = r;
         cells.forEach(function (c) { read(c); paint(c); });
       },
       refresh: function (keys) { cells.forEach(function (c) { if (keys.indexOf(c.key) >= 0) refresh(c); }); },
       undo: function () {
-        var cell = history.pop();
-        if (!cell) return;
-        cell.strokes.pop();
-        paint(cell);
-        store(cell);
-      }
+        var h = history.pop();
+        if (!h) return null;
+        api.set(h.key, h.list);
+        cells.forEach(function (c) { if (c.key === h.key) refresh(c); });
+        return h;
+      },
+      forget: function () { history = []; }
     };
   }
 

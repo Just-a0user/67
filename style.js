@@ -241,6 +241,10 @@
       var b = box(strokes);
       return { w: Math.max(0.03, b.x1 - b.x0), strokes: moved(strokes, -b.x0, 0) };
     }
+    var small = root.HWSymbols && root.HWSymbols.small[ch];          // x² mit der eigenen 2
+    if (small) {
+      return glyphs[small[0]] ? glyphs[small[0]].map(function (v) { return pack(root.HWSymbols.shrink(v.strokes, small[1])); }) : null;
+    }
     var twin = { ':': ['.', '.', 0, -0.2], ';': [',', '.', 0, -0.2], '"': ["'", "'", 0.08, 0], '=': ['-', '-', 0, -0.09] }[ch];
     if (twin) {
       var a = glyphs[twin[0]], b2 = glyphs[twin[1]];

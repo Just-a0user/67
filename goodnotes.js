@@ -157,8 +157,26 @@
   }
 
   /* ---------- Papier ---------- */
-  function paperPdf(w, h) {
+  // Abstand der Linien in Canvas-Einheiten: liniert 8 mm, kariert 5 mm
+  var PITCH = { lined: 8 * 132 / 25.4, squared: 5 * 132 / 25.4 };
+  var RULE = [0.76, 0.81, 0.91];
+
+  // Linien als [x1, y1, x2, y2]. Vorschau und PDF zeichnen dieselben.
+  function paperLines(kind) {
+    var d = PITCH[kind], w = PAGE_PT.w * CANVAS_PER_PT, h = PAGE_PT.h * CANVAS_PER_PT, out = [], k;
+    if (!d) return out;
+    for (k = kind === 'lined' ? 2 : 1; k * d < h - 2; k++) out.push([0, k * d, w, k * d]);
+    if (kind === 'squared') for (k = 1; k * d < w - 2; k++) out.push([k * d, 0, k * d, h]);
+    return out;
+  }
+
+  function paperPdf(w, h, kind) {
     var stream = 'q 1 1 1 rg 0 0 ' + w + ' ' + h + ' re f Q\n';
+    var rules = paperLines(kind).map(function (l) {
+      var p = l.map(function (v, i) { v /= CANVAS_PER_PT; return (i % 2 ? h - v : v).toFixed(2); });
+      return p[0] + ' ' + p[1] + ' m ' + p[2] + ' ' + p[3] + ' l S\n';
+    });
+    if (rules.length) stream += 'q ' + RULE.join(' ') + ' RG 0.6 w\n' + rules.join('') + 'Q\n';
     var objs = [
       '<< /Type /Catalog /Pages 2 0 R >>',
       '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -223,11 +241,11 @@
   }
 
   /* pages: [[{ pts: [[x, y], ...], width, color: [r, g, b, a] }, ...], ...] in Canvas-Einheiten, Farben 0..1
-     thumbnail: Uint8Array (JPEG) */
-  function buildGoodnotes(title, pages, thumbnail) {
+     thumbnail: Uint8Array (JPEG), kind: 'blank', 'lined' oder 'squared' */
+  function buildGoodnotes(title, pages, thumbnail, kind) {
     var ids = { device: (BigInt(rnd32() >>> 1) << 32n) | BigInt(rnd32()) | 1n, element: 0, seq: Date.now() };
     var doc = uuid(), template = uuid();
-    var paper = { id: uuid(), data: paperPdf(PAGE_PT.w, PAGE_PT.h) };
+    var paper = { id: uuid(), data: paperPdf(PAGE_PT.w, PAGE_PT.h, kind) };
     var outs = pages.map(function (strokes) {
       var p = pageIds(), recs = [];
       strokes.forEach(function (s, i) { recs = recs.concat(strokeRecords(s, i + 1, ids)); });
@@ -251,5 +269,6 @@
 
   var W = PAGE_PT.w * CANVAS_PER_PT, H = PAGE_PT.h * CANVAS_PER_PT;
   root.GN_PAGE = { w: W, h: H, left: 90, top: 90, right: W - 80, bottom: H - 90 };
+  root.GN_PAPER = { pitch: PITCH, lines: paperLines, color: 'rgb(' + RULE.map(function (v) { return Math.round(v * 255); }).join(',') + ')' };
   root.buildGoodnotes = buildGoodnotes;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
